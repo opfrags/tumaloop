@@ -1,0 +1,7 @@
+# Replace with the hostname you control. The secret path belongs in your connector,
+# not this public template. Keep access logging disabled: paths contain credentials.
+phone.example.com {
+    reverse_proxy 127.0.0.1:8765 {
+        flush_interval -1
+    }
+}

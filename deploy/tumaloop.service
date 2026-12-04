@@ -1,0 +1,16 @@
+[Unit]
+Description=Tumaloop iPhone control and screen share
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=tumaloop
+WorkingDirectory=/opt/tumaloop
+EnvironmentFile=/opt/tumaloop/env
+ExecStart=/opt/tumaloop/.venv/bin/python /opt/tumaloop/server.py
+Restart=always
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,581 @@
+# MCP server that lets an AI agent see and control the connected iPhone through WebDriverAgent.
+import base64, io, json, os, subprocess, sys, threading, time, xml.etree.ElementTree as ET
+from pathlib import Path
+
+import anyio
+import requests
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from PIL import Image as PILImage
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.utilities.types import Image
+from mcp.server.transport_security import TransportSecuritySettings
+
+import recorder
+from wda_resolve import wda_base
+from screen_stream import ScreenStream
+
+HERE = Path(__file__).parent
+TOKEN = (HERE / "token.txt").read_text().strip()
+PM3 = str(Path(sys.executable).parent / ("pymobiledevice3.exe" if os.name == "nt" else "pymobiledevice3"))
+
+# Resolved WebDriverAgent base URL (over Wi-Fi or USB), cached in memory.
+_wda: dict = {"base": None}
+
+
+def _base() -> str:
+    if not _wda["base"]:
+        _wda["base"] = wda_base()
+    return _wda["base"]
+
+mcp = MCPServer(
+    "iphone",
+    version="2.2.0",
+    instructions=(
+        "Controls a real iPhone. Coordinates are in screen points (the screenshot is returned at "
+        "point size, so pixel positions in it equal tap coordinates). Typical loop: screenshot or "
+        "describe_screen, then act. Every action tool returns the screen after it runs, so do not call "
+        "screenshot after acting. Use run_steps to chain several actions in one call. The screen is also "
+        "optionally recorded in the background: if history is enabled, use screen_history to see recent activity. "
+        "A continuous screen-share connection keeps the newest frame ready. You see frames only "
+        "when you call tools, not continuously between turns. Use run_steps with "
+        "action screen_share_status for stream health, or action watch for a short timed sequence."
+    ),
+)
+
+_session: dict = {"id": None}
+
+
+_io = threading.RLock()  # the recorder, live view and tools share one WDA
+
+
+def _call(method: str, path: str, body: dict | None = None, timeout: float = 30):
+    with _io:
+        return _call_unlocked(method, path, body, timeout)
+
+
+def _call_unlocked(method: str, path: str, body: dict | None, timeout: float):
+    try:
+        r = requests.request(method, _base() + path, json=body, timeout=timeout)
+    except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout):
+        _wda["base"] = None  # phone IP may have changed; re-resolve once
+        r = requests.request(method, _base() + path, json=body, timeout=timeout)
+    data = r.json() if r.content else {}
+    if r.status_code >= 400:
+        raise RuntimeError(f"WDA {r.status_code}: {json.dumps(data.get('value', data))[:300]}")
+    return data.get("value", data)
+
+
+def _sid() -> str:
+    if _session["id"]:
+        try:
+            _call("GET", f"/session/{_session['id']}/window/size", timeout=10)
+            return _session["id"]
+        except Exception:
+            _session["id"] = None
+    r = requests.post(_base() + "/session", json={"capabilities": {"alwaysMatch": {}}}, timeout=60).json()
+    _session["id"] = r.get("sessionId") or r.get("value", {}).get("sessionId")
+    try:  # small JPEG frames from WDA's MJPEG server (port 9100) at point size: ~10x smaller than PNG
+        requests.post(f"{_base()}/session/{_session['id']}/appium/settings", timeout=10, json={"settings": {
+            "mjpegScalingFactor": 50, "mjpegServerScreenshotQuality": 35, "mjpegServerFramerate": 10}})
+    except Exception:
+        pass
+    return _session["id"]
+
+
+def _s(method: str, path: str, body: dict | None = None):
+    return _call(method, f"/session/{_sid()}{path}", body)
+
+
+def _paused() -> bool:
+    return (HERE / "paused").exists()
+
+
+def _check() -> None:
+    if _paused():
+        raise RuntimeError("The phone owner has paused agent control.")
+    if time.time() - _stream.t < 3:  # stream delivered a frame just now: WDA is up
+        return
+    try:
+        requests.get(_base() + "/status", timeout=5)
+    except Exception:
+        raise RuntimeError("The iPhone automation app is not reachable (phone unplugged or still starting).")
+
+
+_size: dict = {"wh": None, "t": 0.0}
+
+
+def _mjpeg_frame() -> bytes:
+    """One JPEG frame from WDA's MJPEG stream (port 9100)."""
+    host = _base().split("://", 1)[1].rsplit(":", 1)[0]
+    with requests.get(f"http://{host}:9100", stream=True, timeout=(5, 15)) as resp:
+        buf = b""
+        for chunk in resp.iter_content(1024):
+            buf += chunk
+            s = buf.find(b"\xff\xd8")
+            e = buf.find(b"\xff\xd9", s + 2) if s != -1 else -1
+            if e != -1:
+                return buf[s:e + 2]
+            if len(buf) > 3_000_000:
+                break
+    raise RuntimeError("no frame from MJPEG stream")
+
+
+_stream = ScreenStream(_base, _paused)
+
+
+def _grab(max_age: float = 0.0, warm: bool = True) -> PILImage.Image:
+    """Current screen as an RGB image at point size (pixels = tap coordinates).
+    Uses the streamed frame if one is newer than `max_age` seconds before the call.
+    warm=False (background recorder) never opens or extends the stream."""
+    if _paused():
+        raise RuntimeError("The phone owner has paused agent control.")
+    if not _size["wh"] or time.time() - _size["t"] > 60:
+        size = _s("GET", "/window/size")  # also makes sure the session + MJPEG settings exist
+        _size["wh"], _size["t"] = (int(size["width"]), int(size["height"])), time.time()
+    after = time.time() - max_age
+    raw = None
+    if warm:
+        _stream.touch()
+        raw = _stream.get(after=after, wait=6)
+    elif _stream.t > after:
+        raw = _stream.frame
+    if raw is None:
+        try:
+            with _io:
+                raw = _mjpeg_frame()
+        except Exception:
+            raw = base64.b64decode(_call("GET", "/screenshot"))  # fallback: full PNG
+    if _paused():
+        raise RuntimeError("The phone owner has paused agent control.")
+    img = PILImage.open(io.BytesIO(raw)).convert("RGB")
+    return img if img.size == _size["wh"] else img.resize(_size["wh"])
+
+
+def _jpeg(img: PILImage.Image, quality: int = 70) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=quality)
+    return buf.getvalue()
+
+
+@mcp.tool()
+def screenshot() -> Image:
+    """Take a screenshot of the iPhone screen. Image pixels = tap coordinates (points)."""
+    _check()
+    return Image(data=_jpeg(_grab(), 60), format="jpeg")
+
+
+@mcp.tool()
+def watch(seconds: float = 10, every: float = 1.0):
+    """Watch the screen live for a few seconds (max 30) and get the clip back as a timed grid of frames
+    (max 16), oldest first. Use this to follow something moving or changing (a video, loading, a game,
+    the user doing something) instead of a single screenshot."""
+    _check()
+    return _watch(seconds, every)
+
+
+def _watch(seconds: float, every: float):
+    seconds, every = min(max(seconds, 1), 30), max(every, 0.5)
+    frames, t0 = [], time.time()
+    while time.time() - t0 < seconds and len(frames) < 16:
+        ts = time.time()
+        frames.append((ts - t0, _grab()))
+        time.sleep(max(0.0, every - (time.time() - ts)))
+    tw, th = frames[0][1].width // 2, frames[0][1].height // 2
+    cols = min(4, len(frames))
+    rows = (len(frames) + cols - 1) // cols
+    sheet = PILImage.new("RGB", (cols * tw, rows * (th + 16)), "black")
+    from PIL import ImageDraw
+    draw = ImageDraw.Draw(sheet)
+    for i, (dt, img) in enumerate(frames):
+        x, y = (i % cols) * tw, (i // cols) * (th + 16)
+        sheet.paste(img.resize((tw, th)), (x, y + 16))
+        draw.text((x + 4, y + 2), f"+{dt:.1f}s", fill="white")
+    span = frames[-1][0]
+    note = (f"{len(frames)} frames over {span:.1f}s, read left-to-right, top-to-bottom. "
+            f"Grid tiles are half size: multiply tile pixel positions by 2 for tap coordinates.")
+    return [note, Image(data=_jpeg(sheet, 60), format="jpeg")]
+
+
+@mcp.tool()
+def screen_history(minutes: int = 60, frames: int = 9):
+    """See what happened on the phone recently. Returns an app-by-app timeline of the last `minutes`
+    plus a grid of up to `frames` (max 16) screenshots from that period, labelled with time and app.
+    If enabled, history records a frame per ~30s when it changes, with 24h kept by default."""
+    out = [f"{recorder.status()}\n\nTimeline (last {minutes} min):\n{recorder.timeline(minutes)}"]
+    sheet = recorder.contact_sheet(minutes, frames)
+    if sheet:
+        out.append(Image(data=sheet, format="jpeg"))
+    else:
+        out.append("No saved screenshots in that period.")
+    return out
+
+
+@mcp.tool()
+def describe_screen(max_items: int = 150) -> str:
+    """List visible on-screen elements (buttons, text, fields) with their tap coordinates."""
+    _check()
+    # /source can hang on a busy/animating screen; give it room and retry once.
+    try:
+        xml = _call("GET", "/source?format=xml", timeout=60)
+    except Exception:
+        xml = _call("GET", "/source?format=xml", timeout=90)
+    out = []
+    for el in ET.fromstring(xml).iter():
+        a = el.attrib
+        if a.get("visible") != "true":
+            continue
+        text = a.get("label") or a.get("name") or a.get("value")
+        if not text:
+            continue
+        x, y, w, h = (float(a.get(k, 0)) for k in ("x", "y", "width", "height"))
+        if w <= 0 or h <= 0:
+            continue
+        kind = el.tag.replace("XCUIElementType", "")
+        out.append(f"{kind} '{text[:80]}' tap=({int(x + w / 2)},{int(y + h / 2)})")
+        if len(out) >= max_items:
+            break
+    return "\n".join(out) or "No labelled elements visible (games usually need screenshot instead)."
+
+
+@mcp.tool()
+def location() -> Image:
+    """Show the phone's current location: opens Apple Maps on the user's position and returns a screenshot."""
+    _check()
+    import time
+    _s("POST", "/wda/apps/launch", {"bundleId": "com.apple.Maps"})
+    time.sleep(3)
+    return screenshot()
+
+
+def _screen(note: str, settle: float = 0.6):
+    """Wait for animations to settle, then return [note, current screen] so the agent needs no extra screenshot call."""
+    time.sleep(settle)
+    return [note, Image(data=_jpeg(_grab(), 60), format="jpeg")]
+
+
+_VOICE_ACTIONS = {"voice_status", "voice_start", "voice_stop", "call_status",
+                  "call_auto_answer", "call_dial", "call_end"}
+
+
+def _voice_do(step: dict) -> str:
+    action = step.get("action")
+    if action not in _VOICE_ACTIONS:
+        raise ValueError("Unknown voice action")
+    disabling_auto = action == "call_auto_answer" and step.get("enabled") is False
+    if _paused() and action not in ("voice_stop", "call_end", "call_status") and not disabling_auto:
+        raise RuntimeError("The phone owner has paused agent control.")
+    token_path = HERE / "voice_control_token.txt"
+    if not token_path.exists():
+        raise RuntimeError("PC voice controls have not been configured.")
+    headers = {"Authorization": "Bearer " + token_path.read_text().strip()}
+    base = os.environ.get("PHONE_VOICE_CONTROL_URL", "http://127.0.0.1:18767")
+    route = {"voice_status": "/status", "voice_start": "/start", "voice_stop": "/stop",
+             "call_status": "/calls/status", "call_auto_answer": "/calls/auto",
+             "call_dial": "/calls/dial", "call_end": "/calls/end"}[action]
+    try:
+        if action in ("voice_status", "call_status"):
+            response = requests.get(base + route, headers=headers, timeout=5)
+        else:
+            response = requests.post(base + route, headers=headers,
+                                     json={k: v for k, v in step.items() if k != "action"}, timeout=8)
+        if response.status_code != 200:
+            raise RuntimeError("PC voice control rejected the request. Confirm call_connected and call details.")
+        return json.dumps(response.json())
+    except requests.RequestException:
+        raise RuntimeError("PC voice controller is unavailable. The PC and its voice controls must be running.") from None
+
+
+def _do(step: dict) -> tuple[str, float]:
+    """Run one action. Returns (description, settle seconds)."""
+    a = step.get("action", "")
+    if a in _VOICE_ACTIONS:
+        return _voice_do(step), 0
+    if a == "tap":
+        x, y = step["x"], step["y"]
+        try:
+            _s("POST", "/wda/tap", {"x": x, "y": y})
+        except RuntimeError:
+            _s("POST", "/wda/tap/0", {"x": x, "y": y})
+        return f"tapped ({x},{y})", 0.6
+    if a == "double_tap":
+        _s("POST", "/wda/doubleTap", {"x": step["x"], "y": step["y"]})
+        return "double-tapped", 0.6
+    if a == "long_press":
+        sec = step.get("seconds", 1.0)
+        _s("POST", "/wda/touchAndHold", {"x": step["x"], "y": step["y"], "duration": sec})
+        return f"long-pressed {sec}s", 0.6
+    if a == "swipe":
+        _s("POST", "/wda/dragfromtoforduration",
+           {"fromX": step["from_x"], "fromY": step["from_y"], "toX": step["to_x"], "toY": step["to_y"],
+            "duration": step.get("seconds", 0.3)})
+        return "swiped", 0.8
+    if a == "type":
+        _s("POST", "/wda/keys", {"value": list(step["text"])})
+        return f"typed {len(step['text'])} chars", 0.4
+    if a == "button":
+        b = step["name"]
+        if b == "lock":
+            _call("POST", "/wda/lock")
+        elif b == "unlock":
+            _call("POST", "/wda/unlock")
+        elif b == "home":
+            _call("POST", "/wda/homescreen")
+        else:
+            _s("POST", "/wda/pressButton", {"name": b})
+        return f"pressed {b}", 0.8
+    if a == "open_app":
+        _s("POST", "/wda/apps/launch", {"bundleId": step["bundle_id"]})
+        return f"opened {step['bundle_id']}", 1.5
+    if a == "close_app":
+        _s("POST", "/wda/apps/terminate", {"bundleId": step["bundle_id"]})
+        return f"closed {step['bundle_id']}", 0.6
+    if a == "wait":
+        sec = min(float(step.get("seconds", 1)), 30)
+        time.sleep(sec)
+        return f"waited {sec}s", 0
+    raise ValueError(f"unknown action {a!r}")
+
+
+def _act(step: dict, show: bool):
+    _check()
+    note, settle = _do(step)
+    return _screen(note, settle) if show else note
+
+
+@mcp.tool()
+def tap(x: float, y: float, show: bool = True):
+    """Tap at (x, y) in points. Returns the screen after the tap (set show=false to skip it)."""
+    return _act({"action": "tap", "x": x, "y": y}, show)
+
+
+@mcp.tool()
+def double_tap(x: float, y: float, show: bool = True):
+    """Double-tap at (x, y). Returns the screen afterwards."""
+    return _act({"action": "double_tap", "x": x, "y": y}, show)
+
+
+@mcp.tool()
+def long_press(x: float, y: float, seconds: float = 1.0, show: bool = True):
+    """Press and hold at (x, y). Returns the screen afterwards."""
+    return _act({"action": "long_press", "x": x, "y": y, "seconds": seconds}, show)
+
+
+@mcp.tool()
+def swipe(from_x: float, from_y: float, to_x: float, to_y: float, seconds: float = 0.3, show: bool = True):
+    """Swipe/drag between two points (scroll, or swipe up from the bottom edge to go home). Returns the screen afterwards."""
+    return _act({"action": "swipe", "from_x": from_x, "from_y": from_y, "to_x": to_x, "to_y": to_y,
+                 "seconds": seconds}, show)
+
+
+@mcp.tool()
+def type_text(text: str, show: bool = True):
+    """Type into the focused field (tap the field first). Use '\n' for return. Returns the screen afterwards."""
+    return _act({"action": "type", "text": text}, show)
+
+
+@mcp.tool()
+def press_button(button: str, show: bool = True):
+    """Press a hardware button: home, volumeUp, volumeDown, lock, unlock. Returns the screen afterwards."""
+    return _act({"action": "button", "name": button}, show)
+
+
+@mcp.tool()
+def open_app(bundle_id: str, show: bool = True):
+    """Open an app by bundle id (e.g. com.apple.mobilesafari, com.apple.Preferences). Returns the screen afterwards."""
+    return _act({"action": "open_app", "bundle_id": bundle_id}, show)
+
+
+@mcp.tool()
+def close_app(bundle_id: str):
+    """Force-close an app by bundle id."""
+    return _act({"action": "close_app", "bundle_id": bundle_id}, False)
+
+
+@mcp.tool()
+def run_steps(steps: list[dict]):
+    """Do several actions in one call, then return only the final screen. Fastest way to run a known sequence.
+    Each step is one of:
+      {"action":"tap","x":..,"y":..}  {"action":"double_tap","x":..,"y":..}
+      {"action":"long_press","x":..,"y":..,"seconds":1}
+      {"action":"swipe","from_x":..,"from_y":..,"to_x":..,"to_y":..}
+      {"action":"type","text":".."}  {"action":"button","name":"home|lock|unlock|volumeUp|volumeDown"}
+      {"action":"open_app","bundle_id":".."}  {"action":"close_app","bundle_id":".."}
+      {"action":"wait","seconds":1}
+      {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)
+      {"action":"voice_status"}  {"action":"voice_stop"}
+      {"action":"voice_start","call_connected":true,"direction":"incoming|outgoing",
+       "other_person":"recipient","goal":"authorized call purpose","max_seconds":120}
+      {"action":"call_status"}
+      {"action":"call_auto_answer","enabled":true,"phone":true,"whatsapp":true,"answer_delay_seconds":5}
+      {"action":"call_dial","provider":"phone|whatsapp","number":"+countrycodeNumber",
+       "other_person":"recipient","goal":"user-authorized purpose"}
+      {"action":"call_end"}
+    Voice controls require the paired PC nearby and powered on. Start voice only after a cellular
+    call is connected. call_dial places a REAL call only to an explicitly requested recipient.
+    A queued dial is not a completed call: check call_status for last_command_status.
+    Automatic answering is handled by the PC's native call monitor after the configured delay.
+    call_end ends the current agent-managed call. voice_stop only stops the voice bridge.
+    The agent identifies itself as the phone owner's AI calling assistant.
+      {"action":"watch","seconds":10}  (live clip at ~1 frame/s, max 30s; must be the last step)
+    Stops at the first failing step and reports it with the screen at that point."""
+    if steps and all(step.get("action") == "screen_share_status" for step in steps[:30]):
+        return json.dumps(_stream.status())
+    if steps and all(step.get("action") in _VOICE_ACTIONS for step in steps[:30]):
+        # Audio controls work even when the phone's screenshot service is unavailable.
+        return "\n".join(_voice_do(step) for step in steps[:30])
+    _check()
+    log = []
+    for i, step in enumerate(steps[:30], 1):
+        if step.get("action") == "watch":  # live clip; ends the run
+            clip = _watch(float(step.get("seconds", 10)), float(step.get("every", 1.0)))
+            return ["\n".join(log + [f"{i}. watched"]) + "\n" + clip[0], clip[1]]
+        try:
+            note, settle = _do(step)
+            log.append(f"{i}. {note}")
+            time.sleep(settle * 0.6)  # shorter pauses between steps; full settle before the final screen
+        except Exception as e:
+            log.append(f"{i}. FAILED {step}: {e}"[:300])
+            return _screen("\n".join(log), 0.3)
+    return _screen("\n".join(log), 0.5)
+
+
+@mcp.tool()
+def current_app() -> str:
+    """Show which app is in the foreground."""
+    _check()
+    return json.dumps(_call("GET", "/wda/activeAppInfo"))
+
+
+@mcp.tool()
+def list_apps() -> str:
+    """List installed apps as 'Name: bundle_id' (user apps plus common Apple apps)."""
+    cache = HERE / "apps_cache.txt"
+    try:  # live list needs the phone on USB (PC only); otherwise fall back to the last saved list
+        r = subprocess.run([PM3, "apps", "list", "--type", "Any"], capture_output=True, text=True, timeout=120)
+        apps = json.loads(r.stdout)
+        lines = sorted(f"{v.get('CFBundleDisplayName') or v.get('CFBundleName')}: {k}"
+                       for k, v in apps.items() if not v.get("SBAppTags") or "hidden" not in v.get("SBAppTags"))
+        cache.write_text("\n".join(lines), encoding="utf-8")
+        return "\n".join(lines)
+    except Exception:
+        if cache.exists():
+            return "(saved list, may be slightly out of date)\n" + cache.read_text(encoding="utf-8")
+        return "App list unavailable right now. Common ids: com.apple.mobilesafari, com.apple.Preferences, com.apple.Maps"
+
+
+LIVE_HTML = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>Tumaloop screen share</title>
+<style>body{margin:0;background:#0b0b0c;color:#e0e0e5;font:14px system-ui;display:flex;flex-direction:column;
+align-items:center;min-height:100vh}header{padding:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+.dot{width:9px;height:9px;border-radius:50%;background:#46d790}.off{background:#888}
+img{max-height:calc(100dvh - 130px);max-width:100%;border-radius:18px;box-shadow:0 0 0 1px #333}
+img.stale{opacity:.25}p{max-width:42rem;padding:0 16px;color:#a9a9b3;text-align:center;line-height:1.5}
+button{background:#222;color:inherit;border:1px solid #555;border-radius:8px;padding:7px 12px;cursor:pointer}
+[hidden]{display:none!important}</style></head>
+<body><header><strong>Tumaloop</strong><span id=d class="dot off"></span><span id=s role="status">Connecting...</span>
+<button id=toggle>Hide preview</button></header><img id=i class=stale alt="Live iPhone screen">
+<p>Continuous screen share. Your agent gets the latest screen when it uses a tool. Frame rate depends on the phone and connection.</p>
+<script>
+const i=document.getElementById('i'),s=document.getElementById('s'),d=document.getElementById('d'),button=document.getElementById('toggle');
+let visible=true,connected=false,lastFrame=-1,lastAdvance=Date.now();
+function connect(){if(visible&&!document.hidden&&!connected){i.src='stream.mjpeg?t='+Date.now();connected=true;}}
+function disconnect(){i.removeAttribute('src');connected=false;}
+button.onclick=()=>{visible=!visible;i.hidden=!visible;button.textContent=visible?'Hide preview':'Show preview';visible?connect():disconnect();};
+document.addEventListener('visibilitychange',()=>document.hidden?disconnect():connect());
+i.onerror=()=>{connected=false;i.className='stale';};
+async function tick(){
+ try{const r=await fetch('stream-status',{cache:'no-store',signal:AbortSignal.timeout(5000)});if(!r.ok)throw Error();
+ const v=await r.json();if(v.frames_received!==lastFrame){lastFrame=v.frames_received;lastAdvance=Date.now();}
+ const live=v.state==='live'&&Date.now()-lastAdvance<4000;
+ d.className=live?'dot':'dot off';i.className=live?'':'stale';
+ s.textContent=live?'LIVE · '+v.fps.toFixed(1)+' fps · received '+v.frame_age_ms+' ms ago':v.state==='paused'?'Paused by phone owner':'Reconnecting to iPhone...';
+ if(v.state==='paused'){disconnect();i.hidden=true;}else{i.hidden=!visible;connect();}
+ }catch(e){d.className='dot off';i.className='stale';s.textContent='Screen share unavailable';disconnect();}
+ setTimeout(tick,1000);}
+connect();tick();
+</script></body></html>"""
+
+
+@mcp.custom_route(f"/{TOKEN}/live", methods=["GET"], include_in_schema=False)
+async def live_page(request: Request) -> Response:
+    return HTMLResponse(LIVE_HTML, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
+@mcp.custom_route(f"/{TOKEN}/stream-status", methods=["GET"], include_in_schema=False)
+async def stream_status(request: Request) -> Response:
+    return JSONResponse(_stream.status(), headers={"Cache-Control": "no-store"})
+
+
+@mcp.custom_route(f"/{TOKEN}/stream.mjpeg", methods=["GET"], include_in_schema=False)
+async def live_stream(request: Request) -> Response:
+    if _paused():
+        return Response("Paused by the phone owner", status_code=423)
+    _stream.touch()
+
+    async def frames():
+        sequence = -1
+        while not _paused() and not await request.is_disconnected():
+            item = await anyio.to_thread.run_sync(lambda: _stream.next(sequence))
+            if item is None:
+                continue
+            sequence, timestamp, raw = item
+            if _paused():
+                break
+            headers = (f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(raw)}\r\n"
+                       f"X-Frame-Sequence: {sequence}\r\nX-Frame-Received: {timestamp:.3f}\r\n\r\n").encode()
+            yield headers + raw + b"\r\n"
+
+    return StreamingResponse(frames(), media_type="multipart/x-mixed-replace; boundary=frame",
+                             headers={"Cache-Control": "no-store, no-cache", "X-Accel-Buffering": "no"})
+
+
+_app_name = {"v": "", "t": 0.0}
+
+
+@mcp.custom_route(f"/{TOKEN}/frame.jpg", methods=["GET"], include_in_schema=False)
+async def live_frame(request: Request) -> Response:
+    if _paused():
+        return Response("Paused by the phone owner", status_code=423)
+
+    def work():
+        img = _grab(max_age=1.5)
+        if time.time() - _app_name["t"] > 10:  # app name is slow to fetch remotely; refresh every 10s
+            try:
+                _app_name["v"] = (_call("GET", "/wda/activeAppInfo", timeout=5) or {}).get("name", "")
+            except Exception:
+                _app_name["v"] = ""
+            _app_name["t"] = time.time()
+        return _jpeg(img, 65), _app_name["v"]
+
+    try:
+        data, app = await anyio.to_thread.run_sync(work)
+    except Exception as e:
+        return Response(f"Phone not reachable: {e}"[:200], status_code=503)
+    return Response(data, media_type="image/jpeg",
+                    headers={"Cache-Control": "no-store", "x-app": app.encode("ascii", "ignore").decode()})
+
+
+class _RedactToken(__import__("logging").Filter):
+    # The URL token is the only credential: never write it to access logs.
+    def filter(self, record):
+        if record.args:
+            record.args = tuple(str(x).replace(TOKEN, "<token>") if isinstance(x, str) else x for x in record.args)
+        return True
+
+
+if __name__ == "__main__":
+    __import__("logging").getLogger("uvicorn.access").addFilter(_RedactToken())
+    _stream.touch()
+    if os.getenv("PHONE_RECORD_ENABLED", "0") == "1":
+        recorder.start(grab=lambda: _grab(max_age=5, warm=False), app=lambda: _call("GET", "/wda/activeAppInfo", timeout=10), paused=_paused)
+    port = int(os.getenv("PHONE_MCP_PORT", "8765"))
+    mcp.run(
+        "streamable-http",
+        host="127.0.0.1",
+        port=port,
+        streamable_http_path=f"/{TOKEN}/mcp",
+        stateless_http=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )

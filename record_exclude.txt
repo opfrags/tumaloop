@@ -1,0 +1,6 @@
+# These exclusions apply to saved history; authorized live tools still see the screen.
+com.apple.Passbook
+com.apple.Passwords
+com.apple.AuthKitUIService
+com.google.Authenticator
+com.azure.authenticator
