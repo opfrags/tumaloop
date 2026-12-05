@@ -256,6 +256,8 @@ def _elements() -> list[tuple[str, str, dict]]:
                 or (kind == "Image" and "/" in text)):
             continue  # keyboard keys, containers, scroll bars and icon asset names are noise
         alts = {(a.get(k) or "").strip(chr(0x200e) + chr(0x200f) + " ").lower() for k in ("label", "name", "value")} - {""}
+        if kind == "Switch":  # say whether toggles are on, e.g. "Low Power Mode [switch: OFF]"
+            text = f"{a.get('label') or a.get('name') or 'switch'} [switch: {'ON' if a.get('value') in ('1', 'true') else 'OFF'}]"
         out.append((kind, text, {"x": x, "y": y, "width": ew, "height": eh, "alts": alts}))
     return out
 
@@ -506,6 +508,17 @@ def _tap(x: float, y: float) -> None:
         _s("POST", "/wda/tap", {"x": x, "y": y})
 
 
+def _drag(fx: float, fy: float, tx: float, ty: float, ms: int = 250) -> None:
+    """W3C pointer drag that holds still before lifting, so lists move exactly the dragged distance (no fling)."""
+    try:
+        _s("POST", "/actions", {"actions": [{"type": "pointer", "id": "finger", "parameters": {"pointerType": "touch"},
+            "actions": [{"type": "pointerMove", "duration": 0, "x": fx, "y": fy}, {"type": "pointerDown"},
+                        {"type": "pointerMove", "duration": ms, "x": tx, "y": ty},
+                        {"type": "pause", "duration": 150}, {"type": "pointerUp"}]}]})
+    except RuntimeError:
+        _s("POST", "/wda/dragfromtoforduration", {"fromX": fx, "fromY": fy, "toX": tx, "toY": ty, "duration": ms / 1000})
+
+
 _APPS: dict = {}
 
 
@@ -528,7 +541,7 @@ def _bundle(name: str) -> str:
 
 
 PLAYBOOK = """TUMALOOP FAST PLAYBOOK
-1. Batch: put a whole known sequence in ONE run_steps call (up to 30 steps). Each tool call costs ~1-3 s; a step inside run_steps costs ~0.3-1 s.
+1. ONE call per task: each tool call costs ~5 s of relay time no matter what is inside it; a step inside run_steps costs ~0.3-1 s. Put the whole known path in one run_steps call (up to 30 steps) and end with open_app ChatGPT so you land back in the chat. The timing line at the end of each reply shows the server's share.
 2. Don't guess coordinates for labelled things: {"action":"tap_text","text":"Send"} finds and taps it (case-insensitive, exact match first, then contains; "nth":1 for the 2nd match).
 3. Don't use fixed waits for loading: {"action":"wait_for","text":"Inbox","seconds":8} returns as soon as it appears ("gone":true waits for it to disappear).
 4. Open apps by name: {"action":"open_app","name":"WhatsApp"}. List names: {"action":"apps"}.
@@ -538,7 +551,7 @@ PLAYBOOK = """TUMALOOP FAST PLAYBOOK
 8. Find something off-screen: {"action":"scroll_to","text":"Settings","direction":"down","max":6}.
 9. Type and send in one go: {"action":"type","text":"hello\\n"} (\\n presses return), or type then tap_text "Send".
 10. Every action returns the screen; never call screenshot right after an action. Use show:false on single taps in the middle of a sequence.
-11. Apps reopen on the screen they were last on. After open_app, wait_for something you expect (or describe) before tapping.
+11. Apps reopen on the screen they were last on. To start from the app's home screen add "fresh":true: {"action":"open_app","name":"Settings","fresh":true} (restarts it; ~1 s). Otherwise wait_for something you expect before tapping.
 12. Unsure if the phone is OK? {"action":"status"} answers in ~1 s without a screenshot: reachable, responsive, foreground app, stream age.
 13. If a step fails, the reply says which step and shows the screen at that point: fix only that step, don't restart.
 14. Save sequences that worked so next time is one step: {"action":"save_routine","name":"wa_reply","note":"reply on WhatsApp","steps":[...use {{to}} and {{text}} placeholders...]} then {"action":"run_routine","name":"wa_reply","vars":{"to":"Alex","text":"On my way"}}. {"action":"routines"} lists saved ones; check it at the start of a task.
@@ -579,19 +592,23 @@ def _do(step: dict) -> tuple[str, float]:
         for i in range(int(step.get("max", 6)) + 1):
             if _find(step["text"], bool(step.get("exact"))):
                 return f"'{step['text']}' visible after {i} scrolls", 0.2
-            fy, ty = (650, 250) if d == "down" else (250, 650)
-            _s("POST", "/wda/dragfromtoforduration", {"fromX": 207, "fromY": fy, "toX": 207, "toY": ty, "duration": 0.15})
-            time.sleep(0.5)
+            w, h = _size["wh"] or (414, 896)
+            fy, ty = (h * 0.72, h * 0.30) if d == "down" else (h * 0.30, h * 0.72)
+            _drag(w / 2, fy, w / 2, ty)
+            time.sleep(0.15)
         raise RuntimeError(f"{step['text']!r} not found after scrolling {d}")
     if a == "read":  # all on-screen text, top to bottom, full length
         rows, seen = [], set()
         for kind, text, r in _elements():
-            if (kind in ("StaticText", "TextView", "TextField", "Cell", "Link") or len(text) > 80) and text not in seen:
+            if " " not in text and (text.endswith(("Specifier", "Identifier")) or (text.isupper() and "_" in text)):
+                continue  # internal ids like SpinnerSpecifier, CHARGING_MODULE_IDENTIFIER
+            if (kind in ("StaticText", "TextView", "TextField", "Cell", "Link", "Switch") or len(text) > 80) and text not in seen:
                 seen.add(text)
                 rows.append((round(r["y"]), round(r["x"]), text[:3000]))
         flat = [" ".join(t.split()) for _, _, t in rows]
         rows = [row for row, f in zip(rows, flat)  # drop truncated copies of a longer text
-                if not any(o != f and o.startswith(f[:200]) and len(o) > len(f) for o in flat)]
+                if not any(o != f and (o.startswith(f[:200]) and len(o) > len(f)
+                                       or o.endswith(", " + f)) for o in flat)]  # "iOS Version, 27.0" covers "27.0"
         rows.sort()
         return "screen text (top to bottom):\n" + "\n".join(f"- {t}" for _, _, t in rows), 0
     if a == "marks":
@@ -650,11 +667,17 @@ def _do(step: dict) -> tuple[str, float]:
         return f"pressed {b}", 0.8
     if a == "open_app":
         bid = _bundle(step.get("bundle_id") or step["name"])
+        # fresh: restart the app so it opens on its home screen instead of wherever it was left.
+        # Never restart the assistant's own chat app (it would cut off the running reply).
+        fresh = step.get("fresh") and bid != "com.openai.chat"
+        if fresh:
+            _s("POST", "/wda/apps/terminate", {"bundleId": bid})
         _s("POST", "/wda/apps/launch", {"bundleId": bid})
-        return f"opened {bid}", 1.0
+        return f"opened {bid}" + (" fresh (home screen)" if fresh else " (it may resume on its last screen)"), 1.0
     if a == "close_app":
-        _s("POST", "/wda/apps/terminate", {"bundleId": step["bundle_id"]})
-        return f"closed {step['bundle_id']}", 0.6
+        bid = _bundle(step.get("bundle_id") or step["name"])
+        _s("POST", "/wda/apps/terminate", {"bundleId": bid})
+        return f"closed {bid}", 0.6
     if a == "wait":
         sec = min(float(step.get("seconds", 1)), 30)
         time.sleep(sec)
@@ -728,7 +751,7 @@ def _run_steps(steps: list[dict]):
       {"action":"wait","seconds":1}
       FAST (prefer these): {"action":"help"} = speed playbook, read it first.
       {"action":"tap_text","text":"Send"}  {"action":"wait_for","text":"Inbox","seconds":8}
-      {"action":"open_app","name":"WhatsApp"}  {"action":"open_url","url":"instagram://direct-inbox"}
+      {"action":"open_app","name":"WhatsApp","fresh":true} (fresh = restart on its home screen)  {"action":"open_url","url":"instagram://direct-inbox"}
       {"action":"scroll_to","text":"..","direction":"down"}  {"action":"describe"}  {"action":"read"}  {"action":"apps"}
       {"action":"marks"} then {"action":"tap_mark","n":3}  {"action":"grid"}  {"action":"text_only"} (no screenshot in the reply)  {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
       {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)

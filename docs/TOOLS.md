@@ -16,10 +16,10 @@ Fast `run_steps` actions (no plugin re-add needed; they live inside `run_steps`)
 - `{"action":"help"}`: the speed playbook. Agents should read it once per session.
 - `{"action":"tap_text","text":"Send","nth":0,"exact":false}`: find a labelled element and tap it.
 - `{"action":"wait_for","text":"Inbox","seconds":8,"gone":false}`: poll until text appears (or disappears).
-- `{"action":"open_app","name":"WhatsApp"}`: open by app name (bundle_id still works).
+- `{"action":"open_app","name":"WhatsApp","fresh":true}`: open by app name (bundle_id still works). Apps resume on their last screen; `"fresh":true` restarts the app so it opens on its home screen.
 - `{"action":"open_url","url":"instagram://direct-inbox"}`: deep links and web pages.
 - `{"action":"scroll_to","text":"Privacy","direction":"down","max":6}`: scroll until text is visible.
-- `{"action":"read"}`: all on-screen text, full length, top to bottom.
+- `{"action":"read"}`: all on-screen text, full length, top to bottom. Toggles read as `Low Power Mode [switch: OFF]`.
 - `{"action":"describe"}`: element list with tap points, plus the final screenshot.
 - `{"action":"apps"}`: installed apps as `name: bundle_id`.
 - `{"action":"text_only"}`: anywhere in a batch; the reply has no screenshot (faster for text-only steps).
