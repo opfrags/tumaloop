@@ -23,9 +23,12 @@ Fast `run_steps` actions (no plugin re-add needed; they live inside `run_steps`)
 - `{"action":"describe"}`: element list with tap points, plus the final screenshot.
 - `{"action":"apps"}`: installed apps as `name: bundle_id`.
 
+- `{"action":"save_routine","name":"wa_reply","note":"..","steps":[...]}`: save a working sequence; use `{{var}}` placeholders.
+- `{"action":"run_routine","name":"wa_reply","vars":{"to":"Alex"}}`: replay it in one step. `{"action":"routines"}` lists them; `delete_routine` removes one. Saved in `routines.json` next to the server.
+
 Each step in the run log shows its duration, e.g. `2. found 'Inbox' [0.8s]`.
 
-Speed notes: the server disables WebDriverAgent's idle wait (video apps never go idle, so every action used to stall up to 10 s), skips WDA's slow `visible` computation when reading the screen (about 15 s down to under 1 s), and reuses one keep-alive connection to the phone. Put the server close to the phone's network route: every WDA call costs one round trip.
+Speed notes: the server disables WebDriverAgent's idle wait (video apps never go idle, so every action used to stall up to 10 s), skips WDA's slow `visible` computation when reading the screen (about 15 s down to under 1 s), caps page-source breadth at 40 children (WhatsApp's chat list took 8-12 s, now about 1 s), uses W3C pointer taps (about 2x faster than /wda/tap), never re-sends a timed-out request (it would queue behind the busy one), and reuses one keep-alive connection to the phone. Put the server close to the phone's network route: every WDA call costs one round trip.
 
 See prompts/USING.md for a prompt that teaches an assistant to use these.
 

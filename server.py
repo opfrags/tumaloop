@@ -60,7 +60,7 @@ _http = requests.Session()  # keep-alive: saves a ~0.5 s TCP handshake to the ph
 def _call_unlocked(method: str, path: str, body: dict | None, timeout: float):
     try:
         r = _http.request(method, _base() + path, json=body, timeout=timeout)
-    except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout):
+    except requests.exceptions.ConnectionError:  # not ReadTimeout: re-sending would queue behind a busy WDA
         _wda["base"] = None  # phone IP may have changed; re-resolve once
         r = _http.request(method, _base() + path, json=body, timeout=timeout)
     data = r.json() if r.content else {}
@@ -83,7 +83,8 @@ def _sid() -> str:
     try:  # small JPEG frames from WDA's MJPEG server (port 9100) at point size: ~10x smaller than PNG
         requests.post(f"{_base()}/session/{_session['id']}/appium/settings", timeout=10, json={"settings": {
             "mjpegScalingFactor": 50, "mjpegServerScreenshotQuality": 35, "mjpegServerFramerate": 10,
-            "waitForIdleTimeout": 0, "animationCoolOffTimeout": 0, "snapshotMaxDepth": 60}})
+            "waitForIdleTimeout": 0, "animationCoolOffTimeout": 0, "snapshotMaxDepth": 60,
+            "snapshotMaxChildren": 40}})  # big lists (WhatsApp) took 8-12 s to read; 40 keeps all visible rows
     except Exception:
         pass
     return _session["id"]
@@ -234,14 +235,11 @@ def _elements() -> list[tuple[str, str, dict]]:
     """(kind, text, rect) for labelled on-screen elements, from one fast page-source call (~0.6 s).
     Skips WDA's slow 'visible' check (~15 s on busy apps); uses the frame instead."""
     w, h = _size["wh"] or (414, 896)
-    try:
-        xml = _call("GET", _FAST_SRC, timeout=30)
-    except Exception:
-        xml = _call("GET", _FAST_SRC, timeout=60)
+    xml = _call("GET", _FAST_SRC, timeout=25)  # no retry: a second request would queue behind a stuck one
     out = []
     for el in ET.fromstring(xml).iter():
         a = el.attrib
-        text = a.get("label") or a.get("name") or a.get("value")
+        text = (a.get("label") or a.get("name") or a.get("value") or "").strip(chr(0x200e) + chr(0x200f) + " ")
         if not text:
             continue
         x, y, ew, eh = (float(a.get(k, 0)) for k in ("x", "y", "width", "height"))
@@ -334,6 +332,57 @@ def _find(text: str, exact: bool = False) -> list[dict]:
     return hits
 
 
+_ROUTINES = HERE / "routines.json"
+_ROUTINE_ADMIN = ("help", "apps", "save_routine", "routines", "delete_routine")
+
+
+def _load_routines() -> dict:
+    try:
+        return json.loads(_ROUTINES.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _routine_admin(step: dict) -> str:
+    """save_routine / routines / delete_routine: named step lists the agent can replay in one step."""
+    r = _load_routines()
+    a = step["action"]
+    if a == "save_routine":
+        name, body = str(step["name"]).strip(), step["steps"]
+        if not name or not isinstance(body, list) or not body or len(body) > 30:
+            raise ValueError("save_routine needs a name and 1-30 steps")
+        if any(s.get("action") in ("run_routine",) + _ROUTINE_ADMIN for s in body):
+            raise ValueError("routines cannot contain routine or admin actions")
+        r[name] = {"steps": body, "note": str(step.get("note", ""))[:200]}
+        _ROUTINES.write_text(json.dumps(r, indent=1), encoding="utf-8")
+        return f"saved routine '{name}' ({len(body)} steps). Run it: {{\"action\":\"run_routine\",\"name\":\"{name}\",\"vars\":{{...}}}}"
+    if a == "delete_routine":
+        r.pop(str(step["name"]), None)
+        _ROUTINES.write_text(json.dumps(r, indent=1), encoding="utf-8")
+        return f"deleted routine '{step['name']}'"
+    if not r:
+        return "no saved routines yet"
+    return "saved routines (use {{var}} placeholders, filled by vars):\n" + "\n".join(
+        f"- {n}: {v['note'] or ''} {json.dumps(v['steps'])[:400]}" for n, v in r.items())
+
+
+def _expand(steps: list[dict]) -> list[dict]:
+    """Replace run_routine steps with the saved steps, filling {{var}} placeholders."""
+    out = []
+    for step in steps:
+        if step.get("action") != "run_routine":
+            out.append(step)
+            continue
+        saved = _load_routines().get(str(step.get("name")))
+        if not saved:
+            raise ValueError(f"no routine named {step.get('name')!r}; list them with {{\"action\":\"routines\"}}")
+        body = json.dumps(saved["steps"])
+        for k, v in (step.get("vars") or {}).items():
+            body = body.replace("{{" + str(k) + "}}", json.dumps(str(v))[1:-1])
+        out.extend(json.loads(body))
+    return out[:30]
+
+
 def _tap(x: float, y: float) -> None:
     """W3C pointer tap: about twice as fast as /wda/tap (no XCUICoordinate resolution)."""
     try:
@@ -378,6 +427,7 @@ PLAYBOOK = """TUMALOOP FAST PLAYBOOK
 10. Every action returns the screen; never call screenshot right after an action. Use show:false on single taps in the middle of a sequence.
 11. Apps reopen on the screen they were last on. After open_app, wait_for something you expect (or describe) before tapping.
 12. If a step fails, the reply says which step and shows the screen at that point: fix only that step, don't restart.
+13. Save sequences that worked so next time is one step: {"action":"save_routine","name":"wa_reply","note":"reply on WhatsApp","steps":[...use {{to}} and {{text}} placeholders...]} then {"action":"run_routine","name":"wa_reply","vars":{"to":"Alex","text":"On my way"}}. {"action":"routines"} lists saved ones; check it at the start of a task.
 Example (reply on WhatsApp): [{"action":"open_app","name":"WhatsApp"},{"action":"tap_text","text":"Chats"},{"action":"tap_text","text":"Alex"},{"action":"wait_for","text":"Message"},{"action":"tap_text","text":"Message"},{"action":"type","text":"On my way\\n"}]"""
 
 def _do(step: dict) -> tuple[str, float]:
@@ -543,6 +593,7 @@ def run_steps(steps: list[dict]):
       {"action":"tap_text","text":"Send"}  {"action":"wait_for","text":"Inbox","seconds":8}
       {"action":"open_app","name":"WhatsApp"}  {"action":"open_url","url":"instagram://direct-inbox"}
       {"action":"scroll_to","text":"..","direction":"down"}  {"action":"describe"}  {"action":"read"}  {"action":"apps"}
+      {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
       {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)
       {"action":"voice_status"}  {"action":"voice_stop"}
       {"action":"voice_start","call_connected":true,"direction":"incoming|outgoing",
@@ -560,8 +611,13 @@ def run_steps(steps: list[dict]):
     The agent identifies itself as the phone owner's AI calling assistant.
       {"action":"watch","seconds":10}  (live clip at ~1 frame/s, max 30s; must be the last step)
     Stops at the first failing step and reports it with the screen at that point."""
-    if steps and all(step.get("action") in ("help", "apps") for step in steps[:30]):
-        return "\n\n".join(_do(step)[0] for step in steps[:30])
+    if steps and all(step.get("action") in _ROUTINE_ADMIN for step in steps[:30]):
+        return "\n\n".join(_routine_admin(step) if step["action"] in ("save_routine", "routines", "delete_routine")
+                           else _do(step)[0] for step in steps[:30])
+    try:
+        steps = _expand(steps)
+    except ValueError as e:
+        return f"FAILED: {e}"
     if steps and all(step.get("action") == "screen_share_status" for step in steps[:30]):
         return json.dumps(_stream.status())
     if steps and all(step.get("action") in _VOICE_ACTIONS for step in steps[:30]):
