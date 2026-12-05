@@ -1,6 +1,6 @@
 # Keeps a reverse SSH tunnel open: server 127.0.0.1:18765 -> this PC 127.0.0.1:8765. Reconnects forever.
-# After a network drop AWS can keep the old (dead) forward holding port 18765, so each attempt first frees it.
-$key = "$env:USERPROFILE\.ssh\asadel_lightsail"
+# After a network drop the server can keep the old (dead) forward holding port 18765, so each attempt first frees it.
+$key = $env:TUMALOOP_SSH_KEY   # path to the SSH key for your server
 $ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
 $log = "$PSScriptRoot\logs\tunnel.log"
 while ($true) {
