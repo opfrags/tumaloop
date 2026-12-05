@@ -255,7 +255,8 @@ def _elements() -> list[tuple[str, str, dict]]:
                 or text.startswith(("_", "UIKeyboard", "com.apple.")) or "scroll bar" in text
                 or (kind == "Image" and "/" in text)):
             continue  # keyboard keys, containers, scroll bars and icon asset names are noise
-        out.append((kind, text, {"x": x, "y": y, "width": ew, "height": eh}))
+        alts = {(a.get(k) or "").strip(chr(0x200e) + chr(0x200f) + " ").lower() for k in ("label", "name", "value")} - {""}
+        out.append((kind, text, {"x": x, "y": y, "width": ew, "height": eh, "alts": alts}))
     return out
 
 
@@ -265,9 +266,12 @@ def describe_screen(max_items: int = 150) -> str:
     _check()
     out, seen = [], set()
     for kind, text, r in _elements():
-        if text in seen and kind in ("Other", "StaticText"):
+        if (text in seen and kind in ("Other", "StaticText")) or (kind, text) in seen:
             continue  # same text already listed via its button/field
+        if kind == "Other" and " " not in text and any(c in text for c in "._") :
+            continue  # internal view names (still usable with wait_for/tap_text)
         seen.add(text)
+        seen.add((kind, text))
         line = f"{kind} '{text[:80]}' tap=({int(r['x'] + r['width'] / 2)},{int(r['y'] + r['height'] / 2)})"
         out.append(line)
         if len(out) >= max_items:
@@ -369,9 +373,9 @@ def _find(text: str, exact: bool = False) -> list[dict]:
     smallest first. One page-source call, no per-element round trips."""
     t = str(text).strip().lower()
     els = _elements()
-    hits = [r for _, x, r in els if x.strip().lower() == t]
+    hits = [r for _, _, r in els if t in r["alts"]]  # label, accessibility id or value
     if not hits and not exact:
-        hits = [r for _, x, r in els if t in x.lower()]
+        hits = [r for _, _, r in els if any(t in x for x in r["alts"])]
     hits.sort(key=lambda r: r["width"] * r["height"])
     return hits
 
@@ -474,6 +478,7 @@ PLAYBOOK = """TUMALOOP FAST PLAYBOOK
 13. If a step fails, the reply says which step and shows the screen at that point: fix only that step, don't restart.
 14. Save sequences that worked so next time is one step: {"action":"save_routine","name":"wa_reply","note":"reply on WhatsApp","steps":[...use {{to}} and {{text}} placeholders...]} then {"action":"run_routine","name":"wa_reply","vars":{"to":"Alex","text":"On my way"}}. {"action":"routines"} lists saved ones; check it at the start of a task.
 15. Only need text (read, describe, status)? Add {"action":"text_only"} anywhere in the batch: no screenshot comes back, so you get the answer faster. Failures still include the screen.
+16. Steps that may not apply (a popup, being inside a sub-screen) take "optional":true: if they fail, they're skipped, e.g. {"action":"tap_text","text":"Back","exact":true,"optional":true}.
 Example (reply on WhatsApp): [{"action":"open_app","name":"WhatsApp"},{"action":"tap_text","text":"Chats"},{"action":"tap_text","text":"Alex"},{"action":"wait_for","text":"Message"},{"action":"tap_text","text":"Message"},{"action":"type","text":"On my way\\n"}]"""
 
 def _do(step: dict) -> tuple[str, float]:
@@ -501,7 +506,7 @@ def _do(step: dict) -> tuple[str, float]:
                 raise RuntimeError(f"timed out waiting for {step['text']!r} to {'disappear' if gone else 'appear'}")
             time.sleep(0.4)
     if a == "open_url":
-        _s("POST", "/url", {"url": step["url"]})
+        _s("POST", "/url", {"url": str(step["url"]).strip().replace(" ", "%20")})
         return f"opened {step['url']}", 1.5
     if a == "scroll_to":
         d = step.get("direction", "down")
@@ -692,6 +697,9 @@ def run_steps(steps: list[dict]):
             log.append(f"{i}. {note} [{time.time() - t0:.1f}s]")
             time.sleep(settle * 0.6)  # shorter pauses between steps; full settle before the final screen
         except Exception as e:
+            if step.get("optional"):  # e.g. "tap Back if we're inside a message": skip and keep going
+                log.append(f"{i}. skipped (optional): {e}"[:200])
+                continue
             log.append(f"{i}. FAILED {step}: {e}"[:300])
             log.append(f"Last confirmed step: {i - 1}. Status now: {_health()}")
             log.append("Check the screen below before retrying; a timed-out tap may or may not have landed.")
