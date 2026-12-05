@@ -334,6 +334,16 @@ def _find(text: str, exact: bool = False) -> list[dict]:
     return hits
 
 
+def _tap(x: float, y: float) -> None:
+    """W3C pointer tap: about twice as fast as /wda/tap (no XCUICoordinate resolution)."""
+    try:
+        _s("POST", "/actions", {"actions": [{"type": "pointer", "id": "finger", "parameters": {"pointerType": "touch"},
+            "actions": [{"type": "pointerMove", "duration": 0, "x": x, "y": y}, {"type": "pointerDown"},
+                        {"type": "pause", "duration": 30}, {"type": "pointerUp"}]}]})
+    except RuntimeError:
+        _s("POST", "/wda/tap", {"x": x, "y": y})
+
+
 _APPS: dict = {}
 
 
@@ -382,7 +392,7 @@ def _do(step: dict) -> tuple[str, float]:
             raise RuntimeError(f"no visible element matching {step['text']!r}")
         r = rects[n]
         x, y = round(r["x"] + r["width"] / 2), round(r["y"] + r["height"] / 2)
-        _s("POST", "/wda/tap", {"x": x, "y": y})
+        _tap(x, y)
         return f"tapped '{step['text']}' at ({x},{y})", 0.6
     if a == "wait_for":
         end = time.time() + min(float(step.get("seconds", 8)), 30)
@@ -422,10 +432,7 @@ def _do(step: dict) -> tuple[str, float]:
         return PLAYBOOK, 0
     if a == "tap":
         x, y = step["x"], step["y"]
-        try:
-            _s("POST", "/wda/tap", {"x": x, "y": y})
-        except RuntimeError:
-            _s("POST", "/wda/tap/0", {"x": x, "y": y})
+        _tap(x, y)
         return f"tapped ({x},{y})", 0.6
     if a == "double_tap":
         _s("POST", "/wda/doubleTap", {"x": step["x"], "y": step["y"]})
