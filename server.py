@@ -30,7 +30,7 @@ def _base() -> str:
 
 mcp = MCPServer(
     "iphone",
-    version="2.2.0",
+    version="2.3.0",
     instructions=(
         "Controls a real iPhone. Coordinates are in screen points (the screenshot is returned at "
         "point size, so pixel positions in it equal tap coordinates). Typical loop: screenshot or "
@@ -54,12 +54,15 @@ def _call(method: str, path: str, body: dict | None = None, timeout: float = 30)
         return _call_unlocked(method, path, body, timeout)
 
 
+_http = requests.Session()  # keep-alive: saves a ~0.5 s TCP handshake to the phone on every call
+
+
 def _call_unlocked(method: str, path: str, body: dict | None, timeout: float):
     try:
-        r = requests.request(method, _base() + path, json=body, timeout=timeout)
+        r = _http.request(method, _base() + path, json=body, timeout=timeout)
     except (requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout):
         _wda["base"] = None  # phone IP may have changed; re-resolve once
-        r = requests.request(method, _base() + path, json=body, timeout=timeout)
+        r = _http.request(method, _base() + path, json=body, timeout=timeout)
     data = r.json() if r.content else {}
     if r.status_code >= 400:
         raise RuntimeError(f"WDA {r.status_code}: {json.dumps(data.get('value', data))[:300]}")
@@ -67,24 +70,36 @@ def _call_unlocked(method: str, path: str, body: dict | None, timeout: float):
 
 
 def _sid() -> str:
+    if _session["id"] and time.time() - _session.get("ok", 0) < 120:
+        return _session["id"]  # used successfully recently; skip the extra round trip
     if _session["id"]:
         try:
             _call("GET", f"/session/{_session['id']}/window/size", timeout=10)
             return _session["id"]
         except Exception:
             _session["id"] = None
-    r = requests.post(_base() + "/session", json={"capabilities": {"alwaysMatch": {}}}, timeout=60).json()
+    r = requests.post(_base() + "/session", json={"capabilities": {"alwaysMatch": {"shouldWaitForQuiescence": False}}}, timeout=30).json()
     _session["id"] = r.get("sessionId") or r.get("value", {}).get("sessionId")
     try:  # small JPEG frames from WDA's MJPEG server (port 9100) at point size: ~10x smaller than PNG
         requests.post(f"{_base()}/session/{_session['id']}/appium/settings", timeout=10, json={"settings": {
-            "mjpegScalingFactor": 50, "mjpegServerScreenshotQuality": 35, "mjpegServerFramerate": 10}})
+            "mjpegScalingFactor": 50, "mjpegServerScreenshotQuality": 35, "mjpegServerFramerate": 10,
+            "waitForIdleTimeout": 0, "animationCoolOffTimeout": 0, "snapshotMaxDepth": 60}})
     except Exception:
         pass
     return _session["id"]
 
 
 def _s(method: str, path: str, body: dict | None = None):
-    return _call(method, f"/session/{_sid()}{path}", body)
+    sid = _sid()
+    try:
+        out = _call(method, f"/session/{sid}{path}", body)
+    except RuntimeError as e:
+        if "session" not in str(e).lower():
+            raise
+        _session["id"], _session["ok"] = None, 0  # session expired: make a new one and retry once
+        out = _call(method, f"/session/{_sid()}{path}", body)
+    _session["ok"] = time.time()
+    return out
 
 
 def _paused() -> bool:
@@ -211,28 +226,48 @@ def screen_history(minutes: int = 60, frames: int = 9):
     return out
 
 
+_FAST_SRC = ("/source?format=xml&excluded_attributes="
+             "visible,enabled,accessible,index,hittable,traits,placeholderValue,selected,focused")
+
+
+def _elements() -> list[tuple[str, str, dict]]:
+    """(kind, text, rect) for labelled on-screen elements, from one fast page-source call (~0.6 s).
+    Skips WDA's slow 'visible' check (~15 s on busy apps); uses the frame instead."""
+    w, h = _size["wh"] or (414, 896)
+    try:
+        xml = _call("GET", _FAST_SRC, timeout=30)
+    except Exception:
+        xml = _call("GET", _FAST_SRC, timeout=60)
+    out = []
+    for el in ET.fromstring(xml).iter():
+        a = el.attrib
+        text = a.get("label") or a.get("name") or a.get("value")
+        if not text:
+            continue
+        x, y, ew, eh = (float(a.get(k, 0)) for k in ("x", "y", "width", "height"))
+        cx, cy = x + ew / 2, y + eh / 2
+        if ew <= 0 or eh <= 0 or not (0 <= cx < w and 0 <= cy < h):
+            continue  # off-screen
+        kind = el.tag.replace("XCUIElementType", "")
+        if (kind in ("Key", "Keyboard", "Application", "Window", "Toolbar", "ScrollBar")
+                or text.startswith(("_", "UIKeyboard", "com.apple.")) or "scroll bar" in text
+                or (kind == "Image" and "/" in text)):
+            continue  # keyboard keys, containers, scroll bars and icon asset names are noise
+        out.append((kind, text, {"x": x, "y": y, "width": ew, "height": eh}))
+    return out
+
+
 @mcp.tool()
 def describe_screen(max_items: int = 150) -> str:
     """List visible on-screen elements (buttons, text, fields) with their tap coordinates."""
     _check()
-    # /source can hang on a busy/animating screen; give it room and retry once.
-    try:
-        xml = _call("GET", "/source?format=xml", timeout=60)
-    except Exception:
-        xml = _call("GET", "/source?format=xml", timeout=90)
-    out = []
-    for el in ET.fromstring(xml).iter():
-        a = el.attrib
-        if a.get("visible") != "true":
-            continue
-        text = a.get("label") or a.get("name") or a.get("value")
-        if not text:
-            continue
-        x, y, w, h = (float(a.get(k, 0)) for k in ("x", "y", "width", "height"))
-        if w <= 0 or h <= 0:
-            continue
-        kind = el.tag.replace("XCUIElementType", "")
-        out.append(f"{kind} '{text[:80]}' tap=({int(x + w / 2)},{int(y + h / 2)})")
+    out, seen = [], set()
+    for kind, text, r in _elements():
+        if text in seen and kind in ("Other", "StaticText"):
+            continue  # same text already listed via its button/field
+        seen.add(text)
+        line = f"{kind} '{text[:80]}' tap=({int(r['x'] + r['width'] / 2)},{int(r['y'] + r['height'] / 2)})"
+        out.append(line)
         if len(out) >= max_items:
             break
     return "\n".join(out) or "No labelled elements visible (games usually need screenshot instead)."
@@ -286,11 +321,105 @@ def _voice_do(step: dict) -> str:
         raise RuntimeError("PC voice controller is unavailable. The PC and its voice controls must be running.") from None
 
 
+
+def _find(text: str, exact: bool = False) -> list[dict]:
+    """On-screen elements whose label/name/value matches text (exact matches first, then contains),
+    smallest first. One page-source call, no per-element round trips."""
+    t = str(text).strip().lower()
+    els = _elements()
+    hits = [r for _, x, r in els if x.strip().lower() == t]
+    if not hits and not exact:
+        hits = [r for _, x, r in els if t in x.lower()]
+    hits.sort(key=lambda r: r["width"] * r["height"])
+    return hits
+
+
+_APPS: dict = {}
+
+
+def _bundle(name: str) -> str:
+    if "." in name and " " not in name:
+        return name
+    if not _APPS:
+        for line in list_apps().splitlines():
+            n, _, b = line.rpartition(": ")
+            if not n or not b:
+                continue
+            _APPS[n.replace("\u200e", "").strip().lower()] = b.strip()
+    key = name.strip().lower()
+    if key in _APPS:
+        return _APPS[key]
+    hits = [b for n, b in _APPS.items() if key in n]
+    if hits:
+        return hits[0]
+    raise ValueError(f"no installed app named {name!r}; run_steps [{{'action':'apps'}}] lists them")
+
+
+PLAYBOOK = """TUMALOOP FAST PLAYBOOK
+1. Batch: put a whole known sequence in ONE run_steps call (up to 30 steps). Each tool call costs ~1-3 s; a step inside run_steps costs ~0.3-1 s.
+2. Don't guess coordinates for labelled things: {"action":"tap_text","text":"Send"} finds and taps it (case-insensitive, exact match first, then contains; "nth":1 for the 2nd match).
+3. Don't use fixed waits for loading: {"action":"wait_for","text":"Inbox","seconds":8} returns as soon as it appears ("gone":true waits for it to disappear).
+4. Open apps by name: {"action":"open_app","name":"WhatsApp"}. List names: {"action":"apps"}.
+5. Jump straight to screens with links: {"action":"open_url","url":"instagram://direct-inbox"} (Instagram DMs), "linkedin://messaging" (LinkedIn DMs), "spotify:search:drake", "maps://?q=coffee", "mailto:x@y.com", any https:// page (opens Safari). If WhatsApp Business is installed, whatsapp:// links may open it instead of WhatsApp: use open_app name "WhatsApp" to be sure. tiktok:// and twitter:// only open the app.
+6. Reading messages/inboxes/articles? {"action":"read"} returns all on-screen text in full, top to bottom (faster and more exact than reading the screenshot).
+7. Need coordinates AND the picture? Add {"action":"describe"} as the last step: you get the element list with tap points plus the screenshot in one call.
+8. Find something off-screen: {"action":"scroll_to","text":"Settings","direction":"down","max":6}.
+9. Type and send in one go: {"action":"type","text":"hello\\n"} (\\n presses return), or type then tap_text "Send".
+10. Every action returns the screen; never call screenshot right after an action. Use show:false on single taps in the middle of a sequence.
+11. Apps reopen on the screen they were last on. After open_app, wait_for something you expect (or describe) before tapping.
+12. If a step fails, the reply says which step and shows the screen at that point: fix only that step, don't restart.
+Example (reply on WhatsApp): [{"action":"open_app","name":"WhatsApp"},{"action":"tap_text","text":"Chats"},{"action":"tap_text","text":"Alex"},{"action":"wait_for","text":"Message"},{"action":"tap_text","text":"Message"},{"action":"type","text":"On my way\\n"}]"""
+
 def _do(step: dict) -> tuple[str, float]:
     """Run one action. Returns (description, settle seconds)."""
     a = step.get("action", "")
     if a in _VOICE_ACTIONS:
         return _voice_do(step), 0
+    if a == "tap_text":
+        rects = _find(step["text"], bool(step.get("exact")))
+        n = int(step.get("nth", 0))
+        if len(rects) <= n:
+            raise RuntimeError(f"no visible element matching {step['text']!r}")
+        r = rects[n]
+        x, y = round(r["x"] + r["width"] / 2), round(r["y"] + r["height"] / 2)
+        _s("POST", "/wda/tap", {"x": x, "y": y})
+        return f"tapped '{step['text']}' at ({x},{y})", 0.6
+    if a == "wait_for":
+        end = time.time() + min(float(step.get("seconds", 8)), 30)
+        gone = bool(step.get("gone"))
+        while True:
+            found = bool(_find(step["text"], bool(step.get("exact"))))
+            if found != gone:
+                return f"{'gone' if gone else 'found'} '{step['text']}'", 0.2
+            if time.time() > end:
+                raise RuntimeError(f"timed out waiting for {step['text']!r} to {'disappear' if gone else 'appear'}")
+            time.sleep(0.4)
+    if a == "open_url":
+        _s("POST", "/url", {"url": step["url"]})
+        return f"opened {step['url']}", 1.5
+    if a == "scroll_to":
+        d = step.get("direction", "down")
+        for i in range(int(step.get("max", 6)) + 1):
+            if _find(step["text"], bool(step.get("exact"))):
+                return f"'{step['text']}' visible after {i} scrolls", 0.2
+            fy, ty = (650, 250) if d == "down" else (250, 650)
+            _s("POST", "/wda/dragfromtoforduration", {"fromX": 207, "fromY": fy, "toX": 207, "toY": ty, "duration": 0.15})
+            time.sleep(0.5)
+        raise RuntimeError(f"{step['text']!r} not found after scrolling {d}")
+    if a == "read":  # all on-screen text, top to bottom, full length
+        rows, seen = [], set()
+        for kind, text, r in _elements():
+            if kind in ("StaticText", "TextView", "TextField", "Cell", "Link") and text not in seen:
+                seen.add(text)
+                rows.append((round(r["y"]), round(r["x"]), text[:1500]))
+        rows.sort()
+        return "screen text (top to bottom):\n" + "\n".join(f"- {t}" for _, _, t in rows), 0
+    if a == "describe":
+        return "screen elements:\n" + describe_screen(int(step.get("max_items", 80))), 0
+    if a == "apps":
+        return "installed apps (name: bundle_id):\n" + list_apps(), 0
+    if a == "help":
+        return PLAYBOOK, 0
     if a == "tap":
         x, y = step["x"], step["y"]
         try:
@@ -325,8 +454,9 @@ def _do(step: dict) -> tuple[str, float]:
             _s("POST", "/wda/pressButton", {"name": b})
         return f"pressed {b}", 0.8
     if a == "open_app":
-        _s("POST", "/wda/apps/launch", {"bundleId": step["bundle_id"]})
-        return f"opened {step['bundle_id']}", 1.5
+        bid = _bundle(step.get("bundle_id") or step["name"])
+        _s("POST", "/wda/apps/launch", {"bundleId": bid})
+        return f"opened {bid}", 1.0
     if a == "close_app":
         _s("POST", "/wda/apps/terminate", {"bundleId": step["bundle_id"]})
         return f"closed {step['bundle_id']}", 0.6
@@ -402,6 +532,10 @@ def run_steps(steps: list[dict]):
       {"action":"type","text":".."}  {"action":"button","name":"home|lock|unlock|volumeUp|volumeDown"}
       {"action":"open_app","bundle_id":".."}  {"action":"close_app","bundle_id":".."}
       {"action":"wait","seconds":1}
+      FAST (prefer these): {"action":"help"} = speed playbook, read it first.
+      {"action":"tap_text","text":"Send"}  {"action":"wait_for","text":"Inbox","seconds":8}
+      {"action":"open_app","name":"WhatsApp"}  {"action":"open_url","url":"instagram://direct-inbox"}
+      {"action":"scroll_to","text":"..","direction":"down"}  {"action":"describe"}  {"action":"read"}  {"action":"apps"}
       {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)
       {"action":"voice_status"}  {"action":"voice_stop"}
       {"action":"voice_start","call_connected":true,"direction":"incoming|outgoing",
@@ -419,6 +553,8 @@ def run_steps(steps: list[dict]):
     The agent identifies itself as the phone owner's AI calling assistant.
       {"action":"watch","seconds":10}  (live clip at ~1 frame/s, max 30s; must be the last step)
     Stops at the first failing step and reports it with the screen at that point."""
+    if steps and all(step.get("action") in ("help", "apps") for step in steps[:30]):
+        return "\n\n".join(_do(step)[0] for step in steps[:30])
     if steps and all(step.get("action") == "screen_share_status" for step in steps[:30]):
         return json.dumps(_stream.status())
     if steps and all(step.get("action") in _VOICE_ACTIONS for step in steps[:30]):
@@ -431,8 +567,9 @@ def run_steps(steps: list[dict]):
             clip = _watch(float(step.get("seconds", 10)), float(step.get("every", 1.0)))
             return ["\n".join(log + [f"{i}. watched"]) + "\n" + clip[0], clip[1]]
         try:
+            t0 = time.time()
             note, settle = _do(step)
-            log.append(f"{i}. {note}")
+            log.append(f"{i}. {note} [{time.time() - t0:.1f}s]")
             time.sleep(settle * 0.6)  # shorter pauses between steps; full settle before the final screen
         except Exception as e:
             log.append(f"{i}. FAILED {step}: {e}"[:300])

@@ -2,7 +2,7 @@
 
 Let your AI agent use your iPhone: see the screen, tap, type, open apps and run tasks. Includes continuous screen sharing, short watch clips and optional Windows calling with an ElevenLabs voice agent.
 
-[Website](https://tumaloop-app.vercel.app) · [Download the unsigned IPA](https://github.com/opfrags/tumaloop/releases/latest/download/Tumaloop-unsigned.ipa) · [Setup guide](docs/SETUP.md) · [Agent setup prompt](prompts/SETUP.md)
+[Website](https://tumaloop-app.vercel.app) · [Download the unsigned IPA](https://github.com/opfrags/tumaloop/releases/latest/download/Tumaloop-unsigned.ipa) · [Setup guide](docs/SETUP.md) · [Agent setup prompt](prompts/SETUP.md) · [Phone-use prompt for your assistant](prompts/USING.md)
 
 ## Give this link to your coding agent
 
@@ -15,7 +15,7 @@ The detailed, copyable prompt is [prompts/SETUP.md](prompts/SETUP.md). Agents sh
 ## What is included
 
 - **iPhone runner:** a downloadable, unsigned IPA packaged from Appium WebDriverAgent 16.15.2. It needs your own Apple signing and provisioning before installation. This is a developer setup, not an App Store or TestFlight install.
-- **Agent tools:** the Python MCP server provides screenshots, screen descriptions, tapping, swiping, typing, app controls and multi-step actions.
+- **Agent tools:** the Python MCP server provides screenshots, screen descriptions, tapping, swiping, typing, app controls and multi-step actions, including tap-by-text, wait-for-text, read-all-text and open-by-name. See [docs/TOOLS.md](docs/TOOLS.md) and give your assistant [prompts/USING.md](prompts/USING.md).
 - **Continuous screen share:** one MJPEG connection stays open to the phone, with the newest frame ready for tools. The private `/live` page displays the stream; `/stream-status` reports frame rate, freshness and connection health.
 - **Optional history:** opt in to periodic screenshots with configurable retention and excluded apps. It is off by default in this public distribution.
 - **Optional calls:** Windows Phone Link / WhatsApp Desktop controls and an ElevenLabs voice bridge. Calling requires a powered-on, configured Windows PC. It is not included in the IPA alone.

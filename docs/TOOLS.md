@@ -11,6 +11,24 @@ The MCP server's tool schemas are authoritative. Every action returning an image
 - `watch`: a bounded timed grid, up to 30 seconds / 16 frames, returned after capture.
 - `screen_history`: timeline and periodic saved frames if history was enabled.
 
+Fast `run_steps` actions (no plugin re-add needed; they live inside `run_steps`):
+
+- `{"action":"help"}`: the speed playbook. Agents should read it once per session.
+- `{"action":"tap_text","text":"Send","nth":0,"exact":false}`: find a labelled element and tap it.
+- `{"action":"wait_for","text":"Inbox","seconds":8,"gone":false}`: poll until text appears (or disappears).
+- `{"action":"open_app","name":"WhatsApp"}`: open by app name (bundle_id still works).
+- `{"action":"open_url","url":"instagram://direct-inbox"}`: deep links and web pages.
+- `{"action":"scroll_to","text":"Privacy","direction":"down","max":6}`: scroll until text is visible.
+- `{"action":"read"}`: all on-screen text, full length, top to bottom.
+- `{"action":"describe"}`: element list with tap points, plus the final screenshot.
+- `{"action":"apps"}`: installed apps as `name: bundle_id`.
+
+Each step in the run log shows its duration, e.g. `2. found 'Inbox' [0.8s]`.
+
+Speed notes: the server disables WebDriverAgent's idle wait (video apps never go idle, so every action used to stall up to 10 s), skips WDA's slow `visible` computation when reading the screen (about 15 s down to under 1 s), and reuses one keep-alive connection to the phone. Put the server close to the phone's network route: every WDA call costs one round trip.
+
+See prompts/USING.md for a prompt that teaches an assistant to use these.
+
 Examples for `run_steps`:
 
 ```json
