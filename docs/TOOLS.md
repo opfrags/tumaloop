@@ -23,6 +23,8 @@ Fast `run_steps` actions (no plugin re-add needed; they live inside `run_steps`)
 - `{"action":"describe"}`: element list with tap points, plus the final screenshot.
 - `{"action":"apps"}`: installed apps as `name: bundle_id`.
 - `{"action":"text_only"}`: anywhere in a batch; the reply has no screenshot (faster for text-only steps).
+- `{"action":"marks"}`: last in a batch; the screenshot comes back with numbered boxes on every tappable element. Then `{"action":"tap_mark","n":3}` taps box 3 (marks stay valid for about 2 minutes). On screens with almost no labels (games) it draws a coordinate grid instead.
+- `{"action":"grid"}`: force the coordinate grid (lines every 50 points, labels every 100).
 - `{"action":"status"}`: about 1 s health check (reachable, responsive, foreground app, stream age), no screenshot.
 
 When a step fails, the reply names the last confirmed step and the phone's status, so the agent can check the screen instead of repeating a tap blindly. The screenshot after a batch waits (up to about 1.2 s) until the screen stops changing. Landscape apps return landscape frames that match tap coordinates.
@@ -32,7 +34,7 @@ When a step fails, the reply names the last confirmed step and the phone's statu
 
 Any step can take `"optional":true`: if it fails it is skipped (useful for "tap Back if inside a sub-screen" or dismissing a popup that may not be there). `tap_text`/`wait_for` match an element's label, accessibility id or value.
 
-Each step in the run log shows its duration, e.g. `2. found 'Inbox' [0.8s]`.
+Each step in the run log shows its duration, e.g. `2. found 'Inbox' [0.8s]`. Each reply ends with a timing line (server time, time spent waiting for the screen to settle, image size), and each screenshot notes its frame age. Anything above the server time that the agent measures is its own platform's relay and network.
 
 Speed notes: the server disables WebDriverAgent's idle wait (video apps never go idle, so every action used to stall up to 10 s), skips WDA's slow `visible` computation when reading the screen (about 15 s down to under 1 s), caps page-source breadth at 40 children (WhatsApp's chat list took 8-12 s, now about 1 s), uses W3C pointer taps (about 2x faster than /wda/tap), never re-sends a timed-out request (it would queue behind the busy one), and reuses one keep-alive connection to the phone. Put the server close to the phone's network route: every WDA call costs one round trip.
 

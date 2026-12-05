@@ -310,10 +310,75 @@ def _stable(limit: float = 1.2) -> PILImage.Image:
     return img
 
 
+_marks: dict = {"rects": [], "t": 0.0, "draw": False}
+_TAPPABLE = ("Button", "Cell", "Link", "TextField", "SecureTextField", "SearchField", "TextView", "Switch",
+             "Slider", "Image", "Icon", "Tab", "SegmentedControl", "Key", "PickerWheel")
+
+
+def _make_marks(limit: int = 40) -> str:
+    """Number the tappable on-screen elements; the next screenshot shows the numbers in boxes."""
+    rects, seen = [], set()
+    for kind, text, r in _elements():
+        if kind not in _TAPPABLE and not (kind == "Other" and " " in text):
+            continue
+        c = (round(r["x"] + r["width"] / 2), round(r["y"] + r["height"] / 2))
+        if c in seen or r["width"] * r["height"] > 0.5 * 414 * 896:  # duplicates and full-screen containers
+            continue
+        seen.add(c)
+        rects.append((kind, text, r, c))
+        if len(rects) >= limit:
+            break
+    _marks.update(rects=rects, t=time.time(), draw=True)
+    if not rects:
+        return ("marks: no labelled elements here (game or custom UI). The screenshot has a coordinate grid: "
+                "lines every 50 points, numbered every 100. Read the target's position off the grid and tap x,y.")
+    lines = [f"[{i}] {k} '{t[:60]}' at {c}" for i, (k, t, _, c) in enumerate(rects, 1)]
+    grid = "" if len(rects) >= 3 else ("\nFew labels here (game or custom UI): the screenshot also has a coordinate grid, "
+                                       "lines every 50 points, numbered every 100. Read a target's position off it and tap x,y.")
+    return "marks (tap one with {\"action\":\"tap_mark\",\"n\":N}):\n" + "\n".join(lines) + grid
+
+
+def _draw_marks(img: PILImage.Image) -> PILImage.Image:
+    from PIL import ImageDraw, ImageFont
+    img = img.copy()
+    d = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.load_default(size=13)
+    except Exception:
+        font = ImageFont.load_default()
+    if len(_marks["rects"]) < 3:  # games/custom UIs: few labels, so also draw a coordinate grid every 50 points
+        w, h = img.size
+        for x in range(0, w, 50):
+            d.line([(x, 0), (x, h)], fill=(255, 0, 140) if x % 100 == 0 else (120, 120, 120), width=1)
+            if x % 100 == 0:
+                d.text((x + 2, 2), str(x), fill=(255, 255, 0), font=font)
+        for y in range(0, h, 50):
+            d.line([(0, y), (w, y)], fill=(255, 0, 140) if y % 100 == 0 else (120, 120, 120), width=1)
+            if y % 100 == 0:
+                d.text((2, y + 2), str(y), fill=(255, 255, 0), font=font)
+    for i, (_, _, r, _) in enumerate(_marks["rects"], 1):
+        box = [r["x"], r["y"], r["x"] + r["width"], r["y"] + r["height"]]
+        d.rectangle(box, outline=(255, 0, 140), width=2)
+        tx, ty = max(0, r["x"]), max(0, r["y"])
+        d.rectangle([tx, ty, tx + 8 + 7 * len(str(i)), ty + 15], fill=(255, 0, 140))
+        d.text((tx + 3, ty + 1), str(i), fill=(255, 255, 255), font=font)
+    return img
+
+
+_timing = {"screen": 0.0}
+
+
 def _screen(note: str, settle: float = 0.6):
     """Wait for the screen to settle, then return [note, current screen] so the agent needs no extra screenshot call."""
+    t0 = time.time()
     time.sleep(min(settle, 0.3))
-    return [note, Image(data=_jpeg(_stable(), 60), format="jpeg")]
+    img = _stable()
+    _timing["screen"] = time.time() - t0
+    if _marks["draw"]:
+        _marks["draw"] = False
+        img = _draw_marks(img)
+    age = time.time() - _stream.t if _stream.t else -1
+    return [note + f"\n(screen captured after the last step; frame age {age:.1f}s)", Image(data=_jpeg(img, 60), format="jpeg")]
 
 
 def _health() -> str:
@@ -479,6 +544,7 @@ PLAYBOOK = """TUMALOOP FAST PLAYBOOK
 14. Save sequences that worked so next time is one step: {"action":"save_routine","name":"wa_reply","note":"reply on WhatsApp","steps":[...use {{to}} and {{text}} placeholders...]} then {"action":"run_routine","name":"wa_reply","vars":{"to":"Alex","text":"On my way"}}. {"action":"routines"} lists saved ones; check it at the start of a task.
 15. Only need text (read, describe, status)? Add {"action":"text_only"} anywhere in the batch: no screenshot comes back, so you get the answer faster. Failures still include the screen.
 16. Steps that may not apply (a popup, being inside a sub-screen) take "optional":true: if they fail, they're skipped, e.g. {"action":"tap_text","text":"Back","exact":true,"optional":true}.
+17. Can see it but unsure where to tap? End a batch with {"action":"marks"}: the screenshot comes back with numbered boxes and a numbered list; then {"action":"tap_mark","n":3}. In games (no labels) marks draws a coordinate grid instead; {"action":"grid"} forces the grid.
 Example (reply on WhatsApp): [{"action":"open_app","name":"WhatsApp"},{"action":"tap_text","text":"Chats"},{"action":"tap_text","text":"Alex"},{"action":"wait_for","text":"Message"},{"action":"tap_text","text":"Message"},{"action":"type","text":"On my way\\n"}]"""
 
 def _do(step: dict) -> tuple[str, float]:
@@ -528,6 +594,20 @@ def _do(step: dict) -> tuple[str, float]:
                 if not any(o != f and o.startswith(f[:200]) and len(o) > len(f) for o in flat)]
         rows.sort()
         return "screen text (top to bottom):\n" + "\n".join(f"- {t}" for _, _, t in rows), 0
+    if a == "marks":
+        return _make_marks(int(step.get("max_items", 40))), 0
+    if a == "grid":
+        _marks.update(rects=[], draw=True)
+        return "coordinate grid drawn on the screenshot (lines every 50 points, numbered every 100)", 0
+    if a == "tap_mark":
+        n = int(step["n"])
+        if not 1 <= n <= len(_marks["rects"]):
+            raise RuntimeError(f"no mark {n}; run {{\"action\":\"marks\"}} first")
+        if time.time() - _marks["t"] > 300:
+            raise RuntimeError("marks are over 5 minutes old; run marks again")
+        kind, text, _, (x, y) = _marks["rects"][n - 1]
+        _tap(x, y)
+        return f"tapped mark {n} ({kind} '{text[:40]}') at ({x},{y})", 0.6
     if a == "describe":
         return "screen elements:\n" + describe_screen(int(step.get("max_items", 80))), 0
     if a == "apps":
@@ -637,8 +717,7 @@ def close_app(bundle_id: str):
     return _act({"action": "close_app", "bundle_id": bundle_id}, False)
 
 
-@mcp.tool()
-def run_steps(steps: list[dict]):
+def _run_steps(steps: list[dict]):
     """Do several actions in one call, then return only the final screen. Fastest way to run a known sequence.
     Each step is one of:
       {"action":"tap","x":..,"y":..}  {"action":"double_tap","x":..,"y":..}
@@ -651,7 +730,7 @@ def run_steps(steps: list[dict]):
       {"action":"tap_text","text":"Send"}  {"action":"wait_for","text":"Inbox","seconds":8}
       {"action":"open_app","name":"WhatsApp"}  {"action":"open_url","url":"instagram://direct-inbox"}
       {"action":"scroll_to","text":"..","direction":"down"}  {"action":"describe"}  {"action":"read"}  {"action":"apps"}
-      {"action":"text_only"} (no screenshot in the reply)  {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
+      {"action":"marks"} then {"action":"tap_mark","n":3}  {"action":"grid"}  {"action":"text_only"} (no screenshot in the reply)  {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
       {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)
       {"action":"voice_status"}  {"action":"voice_stop"}
       {"action":"voice_start","call_connected":true,"direction":"incoming|outgoing",
@@ -710,6 +789,35 @@ def run_steps(steps: list[dict]):
     if text_only:  # caller only needs text (read/describe/status): skip the image, the model answers faster
         return "\n".join(log)
     return _screen("\n".join(log), 0.5)
+
+
+_CALLS = HERE / "calls.log"
+
+
+def run_steps(steps: list[dict]):
+    t0 = time.time()
+    _timing["screen"] = 0.0
+    out = _run_steps(steps)
+    took = time.time() - t0
+    kb = len(out[1].data) / 1024 if isinstance(out, list) and len(out) > 1 and hasattr(out[1], "data") else 0
+    tail = (f"\n[timing: server {took:.1f}s total"
+            + (f", of which waiting for the screen to settle {_timing['screen']:.1f}s" if _timing["screen"] else "")
+            + (f"; image {kb:.0f} KB" if kb else "; no image")
+            + ". Any extra time you measured is the ChatGPT relay + network, not the phone.]")
+    try:
+        with open(_CALLS, "a", encoding="utf-8") as f:
+            f.write(f"{time.strftime('%H:%M:%S', time.localtime(t0))} {took:.1f}s {kb:.0f}KB "
+                    + " ".join(str(s.get("action")) for s in steps[:30]) + "\n")
+    except Exception:
+        pass
+    if isinstance(out, str):
+        return out + tail
+    out[0] += tail
+    return out
+
+
+run_steps.__doc__ = _run_steps.__doc__
+mcp.tool()(run_steps)
 
 
 @mcp.tool()
