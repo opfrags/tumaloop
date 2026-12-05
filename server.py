@@ -473,6 +473,7 @@ PLAYBOOK = """TUMALOOP FAST PLAYBOOK
 12. Unsure if the phone is OK? {"action":"status"} answers in ~1 s without a screenshot: reachable, responsive, foreground app, stream age.
 13. If a step fails, the reply says which step and shows the screen at that point: fix only that step, don't restart.
 14. Save sequences that worked so next time is one step: {"action":"save_routine","name":"wa_reply","note":"reply on WhatsApp","steps":[...use {{to}} and {{text}} placeholders...]} then {"action":"run_routine","name":"wa_reply","vars":{"to":"Alex","text":"On my way"}}. {"action":"routines"} lists saved ones; check it at the start of a task.
+15. Only need text (read, describe, status)? Add {"action":"text_only"} anywhere in the batch: no screenshot comes back, so you get the answer faster. Failures still include the screen.
 Example (reply on WhatsApp): [{"action":"open_app","name":"WhatsApp"},{"action":"tap_text","text":"Chats"},{"action":"tap_text","text":"Alex"},{"action":"wait_for","text":"Message"},{"action":"tap_text","text":"Message"},{"action":"type","text":"On my way\\n"}]"""
 
 def _do(step: dict) -> tuple[str, float]:
@@ -645,7 +646,7 @@ def run_steps(steps: list[dict]):
       {"action":"tap_text","text":"Send"}  {"action":"wait_for","text":"Inbox","seconds":8}
       {"action":"open_app","name":"WhatsApp"}  {"action":"open_url","url":"instagram://direct-inbox"}
       {"action":"scroll_to","text":"..","direction":"down"}  {"action":"describe"}  {"action":"read"}  {"action":"apps"}
-      {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
+      {"action":"text_only"} (no screenshot in the reply)  {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
       {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)
       {"action":"voice_status"}  {"action":"voice_stop"}
       {"action":"voice_start","call_connected":true,"direction":"incoming|outgoing",
@@ -678,6 +679,8 @@ def run_steps(steps: list[dict]):
         # Audio controls work even when the phone's screenshot service is unavailable.
         return "\n".join(_voice_do(step) for step in steps[:30])
     _check()
+    text_only = any(step.get("action") == "text_only" for step in steps[:30])
+    steps = [step for step in steps if step.get("action") != "text_only"]
     log = []
     for i, step in enumerate(steps[:30], 1):
         if step.get("action") == "watch":  # live clip; ends the run
@@ -696,6 +699,8 @@ def run_steps(steps: list[dict]):
                 return _screen("\n".join(log), 0.3)
             except Exception as e2:
                 return "\n".join(log) + f"\n(no screenshot: {e2})"
+    if text_only:  # caller only needs text (read/describe/status): skip the image, the model answers faster
+        return "\n".join(log)
     return _screen("\n".join(log), 0.5)
 
 

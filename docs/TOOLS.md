@@ -22,6 +22,7 @@ Fast `run_steps` actions (no plugin re-add needed; they live inside `run_steps`)
 - `{"action":"read"}`: all on-screen text, full length, top to bottom.
 - `{"action":"describe"}`: element list with tap points, plus the final screenshot.
 - `{"action":"apps"}`: installed apps as `name: bundle_id`.
+- `{"action":"text_only"}`: anywhere in a batch; the reply has no screenshot (faster for text-only steps).
 - `{"action":"status"}`: about 1 s health check (reachable, responsive, foreground app, stream age), no screenshot.
 
 When a step fails, the reply names the last confirmed step and the phone's status, so the agent can check the screen instead of repeating a tap blindly. The screenshot after a batch waits (up to about 1.2 s) until the screen stops changing. Landscape apps return landscape frames that match tap coordinates.
