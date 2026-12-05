@@ -83,6 +83,7 @@ def _sid() -> str:
     try:  # small JPEG frames from WDA's MJPEG server (port 9100) at point size: ~10x smaller than PNG
         requests.post(f"{_base()}/session/{_session['id']}/appium/settings", timeout=10, json={"settings": {
             "mjpegScalingFactor": 50, "mjpegServerScreenshotQuality": 35, "mjpegServerFramerate": 10,
+            "mjpegFixOrientation": True,  # landscape games: frame matches tap coordinates
             "waitForIdleTimeout": 0, "animationCoolOffTimeout": 0, "snapshotMaxDepth": 60,
             "snapshotMaxChildren": 40}})  # big lists (WhatsApp) took 8-12 s to read; 40 keeps all visible rows
     except Exception:
@@ -165,6 +166,9 @@ def _grab(max_age: float = 0.0, warm: bool = True) -> PILImage.Image:
     if _paused():
         raise RuntimeError("The phone owner has paused agent control.")
     img = PILImage.open(io.BytesIO(raw)).convert("RGB")
+    if (img.width > img.height) != (_size["wh"][0] > _size["wh"][1]):  # orientation flipped: re-read size
+        size = _s("GET", "/window/size")
+        _size["wh"], _size["t"] = (int(size["width"]), int(size["height"])), time.time()
     return img if img.size == _size["wh"] else img.resize(_size["wh"])
 
 
@@ -281,10 +285,50 @@ def location() -> Image:
     return screenshot()
 
 
+def _changed(a: PILImage.Image, b: PILImage.Image) -> float:
+    from PIL import ImageChops, ImageStat
+    if a.size != b.size:
+        return 255.0
+    small = (max(1, a.width // 8), max(1, a.height // 8))
+    d = ImageChops.difference(a.convert("L").resize(small), b.convert("L").resize(small))
+    return ImageStat.Stat(d).mean[0]
+
+
+def _stable(limit: float = 1.2) -> PILImage.Image:
+    """Newest frame once the screen stops changing (or after `limit` s for videos/animations)."""
+    img = _grab()
+    end = time.time() + limit
+    while time.time() < end:
+        nxt = _grab()
+        if _changed(img, nxt) < 1.0:
+            return nxt
+        img = nxt
+    return img
+
+
 def _screen(note: str, settle: float = 0.6):
-    """Wait for animations to settle, then return [note, current screen] so the agent needs no extra screenshot call."""
-    time.sleep(settle)
-    return [note, Image(data=_jpeg(_grab(), 60), format="jpeg")]
+    """Wait for the screen to settle, then return [note, current screen] so the agent needs no extra screenshot call."""
+    time.sleep(min(settle, 0.3))
+    return [note, Image(data=_jpeg(_stable(), 60), format="jpeg")]
+
+
+def _health() -> str:
+    """Fast connection check that never queues behind a busy WDA command."""
+    parts = []
+    try:
+        ok = requests.get(_base() + "/status", timeout=4).ok
+        parts.append("phone reachable: " + ("yes" if ok else "no"))
+    except Exception:
+        return "phone reachable: NO (offline, asleep, or the automation app stopped)"
+    try:
+        info = requests.get(_base() + "/wda/activeAppInfo", timeout=4).json().get("value", {})
+        parts.append("automation responsive: yes")
+        parts.append("foreground app: " + str(info.get("bundleId")))
+    except Exception:
+        parts.append("automation responsive: NO (busy with a slow command; wait a few seconds, then run status again)")
+    age = time.time() - _stream.t if _stream.t else None
+    parts.append("screen share: " + (f"live, newest frame {age:.1f}s old" if age is not None and age < 5 else "stale"))
+    return "; ".join(parts)
 
 
 _VOICE_ACTIONS = {"voice_status", "voice_start", "voice_stop", "call_status",
@@ -426,8 +470,9 @@ PLAYBOOK = """TUMALOOP FAST PLAYBOOK
 9. Type and send in one go: {"action":"type","text":"hello\\n"} (\\n presses return), or type then tap_text "Send".
 10. Every action returns the screen; never call screenshot right after an action. Use show:false on single taps in the middle of a sequence.
 11. Apps reopen on the screen they were last on. After open_app, wait_for something you expect (or describe) before tapping.
-12. If a step fails, the reply says which step and shows the screen at that point: fix only that step, don't restart.
-13. Save sequences that worked so next time is one step: {"action":"save_routine","name":"wa_reply","note":"reply on WhatsApp","steps":[...use {{to}} and {{text}} placeholders...]} then {"action":"run_routine","name":"wa_reply","vars":{"to":"Alex","text":"On my way"}}. {"action":"routines"} lists saved ones; check it at the start of a task.
+12. Unsure if the phone is OK? {"action":"status"} answers in ~1 s without a screenshot: reachable, responsive, foreground app, stream age.
+13. If a step fails, the reply says which step and shows the screen at that point: fix only that step, don't restart.
+14. Save sequences that worked so next time is one step: {"action":"save_routine","name":"wa_reply","note":"reply on WhatsApp","steps":[...use {{to}} and {{text}} placeholders...]} then {"action":"run_routine","name":"wa_reply","vars":{"to":"Alex","text":"On my way"}}. {"action":"routines"} lists saved ones; check it at the start of a task.
 Example (reply on WhatsApp): [{"action":"open_app","name":"WhatsApp"},{"action":"tap_text","text":"Chats"},{"action":"tap_text","text":"Alex"},{"action":"wait_for","text":"Message"},{"action":"tap_text","text":"Message"},{"action":"type","text":"On my way\\n"}]"""
 
 def _do(step: dict) -> tuple[str, float]:
@@ -469,15 +514,22 @@ def _do(step: dict) -> tuple[str, float]:
     if a == "read":  # all on-screen text, top to bottom, full length
         rows, seen = [], set()
         for kind, text, r in _elements():
-            if kind in ("StaticText", "TextView", "TextField", "Cell", "Link") and text not in seen:
+            if (kind in ("StaticText", "TextView", "TextField", "Cell", "Link") or len(text) > 80) and text not in seen:
                 seen.add(text)
-                rows.append((round(r["y"]), round(r["x"]), text[:1500]))
+                rows.append((round(r["y"]), round(r["x"]), text[:3000]))
+        flat = [" ".join(t.split()) for _, _, t in rows]
+        rows = [row for row, f in zip(rows, flat)  # drop truncated copies of a longer text
+                if not any(o != f and o.startswith(f[:200]) and len(o) > len(f) for o in flat)]
         rows.sort()
         return "screen text (top to bottom):\n" + "\n".join(f"- {t}" for _, _, t in rows), 0
     if a == "describe":
         return "screen elements:\n" + describe_screen(int(step.get("max_items", 80))), 0
     if a == "apps":
         return "installed apps (name: bundle_id):\n" + list_apps(), 0
+    if a in ("save_routine", "routines", "delete_routine"):
+        return _routine_admin(step), 0
+    if a == "status":
+        return _health(), 0
     if a == "help":
         return PLAYBOOK, 0
     if a == "tap":
@@ -593,7 +645,7 @@ def run_steps(steps: list[dict]):
       {"action":"tap_text","text":"Send"}  {"action":"wait_for","text":"Inbox","seconds":8}
       {"action":"open_app","name":"WhatsApp"}  {"action":"open_url","url":"instagram://direct-inbox"}
       {"action":"scroll_to","text":"..","direction":"down"}  {"action":"describe"}  {"action":"read"}  {"action":"apps"}
-      {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
+      {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
       {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)
       {"action":"voice_status"}  {"action":"voice_stop"}
       {"action":"voice_start","call_connected":true,"direction":"incoming|outgoing",
@@ -618,6 +670,8 @@ def run_steps(steps: list[dict]):
         steps = _expand(steps)
     except ValueError as e:
         return f"FAILED: {e}"
+    if steps and all(step.get("action") == "status" for step in steps[:30]):
+        return _health()
     if steps and all(step.get("action") == "screen_share_status" for step in steps[:30]):
         return json.dumps(_stream.status())
     if steps and all(step.get("action") in _VOICE_ACTIONS for step in steps[:30]):
@@ -636,7 +690,12 @@ def run_steps(steps: list[dict]):
             time.sleep(settle * 0.6)  # shorter pauses between steps; full settle before the final screen
         except Exception as e:
             log.append(f"{i}. FAILED {step}: {e}"[:300])
-            return _screen("\n".join(log), 0.3)
+            log.append(f"Last confirmed step: {i - 1}. Status now: {_health()}")
+            log.append("Check the screen below before retrying; a timed-out tap may or may not have landed.")
+            try:
+                return _screen("\n".join(log), 0.3)
+            except Exception as e2:
+                return "\n".join(log) + f"\n(no screenshot: {e2})"
     return _screen("\n".join(log), 0.5)
 
 
