@@ -1,3 +1,4 @@
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 """Private localhost controls for the PC voice bridge; reached over SSH only."""
 
 import hmac

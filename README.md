@@ -2,7 +2,7 @@
 
 Let your AI agent use your iPhone: see the screen, tap, type, open apps and run tasks. Includes continuous screen sharing, short watch clips and optional Windows calling with an ElevenLabs voice agent.
 
-[Website](https://tumaloop-app.vercel.app) · [Download the unsigned IPA](https://github.com/opfrags/tumaloop/releases/latest/download/Tumaloop-unsigned.ipa) · [Setup guide](docs/SETUP.md) · [Agent setup prompt](prompts/SETUP.md) · [Phone-use prompt for your assistant](prompts/USING.md)
+[Website](https://tumaloop-app.vercel.app) · [Download the unsigned IPA](https://github.com/opfrags/tumaloop/releases/latest/download/Tumaloop-unsigned.ipa) · [Setup guide](docs/SETUP.md) · [Agent setup prompt](prompts/SETUP.md) · [Phone-use prompt for your assistant](prompts/USING.md) · [License](LICENSE)
 
 ## Give this link to your coding agent
 
@@ -58,5 +58,11 @@ The generated `dist/SHA256SUMS.txt` verifies the download. Releases contain the 
 This repository contains configuration templates, not a working connection to the maintainer's phone. Generate fresh credentials with `init_config.py`. Do not commit token files, signing material, recordings, phone addresses or cloud credentials.
 
 The iPhone runner is based on [Appium WebDriverAgent](https://github.com/appium/WebDriverAgent/tree/v16.15.2), originally developed by Facebook. Its BSD license is included in [third_party/WebDriverAgent-LICENSE.txt](third_party/WebDriverAgent-LICENSE.txt) and in the IPA. Tumaloop is not affiliated with Apple, Appium, Meta, OpenAI, Anthropic or ElevenLabs.
+
+## License
+
+Copyright (c) 2026 the Tumaloop authors. All rights reserved.
+
+Tumaloop is **source-available, not open source**. You may use it on devices you own for personal, non-commercial use. You may not redistribute it, sell it, host it for others, rebrand it, build a competing product from it, or use it to train AI models without written permission. See [LICENSE](LICENSE) for the full terms. For commercial licensing, open an issue.
 
 Built with [Cloudroom](https://cloudroom.dev)

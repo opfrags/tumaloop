@@ -1,3 +1,4 @@
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 import argparse
 from pathlib import Path
 import tempfile

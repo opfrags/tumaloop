@@ -1,3 +1,4 @@
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 """Check the unsigned distribution without installing or touching an iPhone."""
 import argparse
 import hashlib

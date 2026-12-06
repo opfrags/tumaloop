@@ -1,4 +1,5 @@
 #!/bin/bash
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 # Chooses which machine runs the phone server behind the same public ChatGPT link.
 #   use-server.sh pc      -> route to the PC (via reverse SSH tunnel on 127.0.0.1:18765), stop the AWS server
 #   use-server.sh aws     -> route to the AWS server (127.0.0.1:8766)

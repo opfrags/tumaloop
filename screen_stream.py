@@ -1,3 +1,4 @@
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 """One continuous phone connection; consumers receive the newest frame, never a queue."""
 from collections import deque
 import os

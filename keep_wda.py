@@ -1,3 +1,4 @@
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 # Starts the WebDriverAgent automation app on the iPhone and keeps it running.
 # Restarts it if it stops (phone unplugged, app crashed, etc.).
 import asyncio, logging, sys, time

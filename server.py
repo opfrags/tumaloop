@@ -1,4 +1,5 @@
 # MCP server that lets an AI agent see and control the connected iPhone through WebDriverAgent.
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 import base64, io, json, os, subprocess, sys, threading, time, xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -558,6 +559,7 @@ PLAYBOOK = """TUMALOOP FAST PLAYBOOK
 15. Only need text (read, describe, status)? Add {"action":"text_only"} anywhere in the batch: no screenshot comes back, so you get the answer faster. Failures still include the screen.
 16. Steps that may not apply (a popup, being inside a sub-screen) take "optional":true: if they fail, they're skipped, e.g. {"action":"tap_text","text":"Back","exact":true,"optional":true}.
 17. Can see it but unsure where to tap? End a batch with {"action":"marks"}: the screenshot comes back with numbered boxes and a numbered list; then {"action":"tap_mark","n":3}. In games (no labels) marks draws a coordinate grid instead; {"action":"grid"} forces the grid.
+18. Several independent parts in one call (check WhatsApp, then Gmail, then Instagram)? Start each part with {"action":"section","name":"WhatsApp"}: if a step fails, only that section stops, the next section still runs, and the reply lists which sections failed so you retry only those. Routines work inside sections.
 Example (reply on WhatsApp): [{"action":"open_app","name":"WhatsApp"},{"action":"tap_text","text":"Chats"},{"action":"tap_text","text":"Alex"},{"action":"wait_for","text":"Message"},{"action":"tap_text","text":"Message"},{"action":"type","text":"On my way\\n"}]"""
 
 def _do(step: dict) -> tuple[str, float]:
@@ -753,7 +755,7 @@ def _run_steps(steps: list[dict]):
       {"action":"tap_text","text":"Send"}  {"action":"wait_for","text":"Inbox","seconds":8}
       {"action":"open_app","name":"WhatsApp","fresh":true} (fresh = restart on its home screen)  {"action":"open_url","url":"instagram://direct-inbox"}
       {"action":"scroll_to","text":"..","direction":"down"}  {"action":"describe"}  {"action":"read"}  {"action":"apps"}
-      {"action":"marks"} then {"action":"tap_mark","n":3}  {"action":"grid"}  {"action":"text_only"} (no screenshot in the reply)  {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
+      {"action":"marks"} then {"action":"tap_mark","n":3}  {"action":"grid"}  {"action":"text_only"} (no screenshot in the reply)  {"action":"section","name":".."} (a failure skips only to the next section)  {"action":"status"}  {"action":"routines"}  {"action":"save_routine","name":"..","steps":[..]}  {"action":"run_routine","name":"..","vars":{..}}
       {"action":"screen_share_status"}  (continuous stream health; returns no screenshot)
       {"action":"voice_status"}  {"action":"voice_stop"}
       {"action":"voice_start","call_connected":true,"direction":"incoming|outgoing",
@@ -789,7 +791,16 @@ def _run_steps(steps: list[dict]):
     text_only = any(step.get("action") == "text_only" for step in steps[:30])
     steps = [step for step in steps if step.get("action") != "text_only"]
     log = []
+    sec = {"name": None, "skip": False, "ok": [], "failed": []}
     for i, step in enumerate(steps[:30], 1):
+        if step.get("action") == "section":  # independent part: a failure inside skips only to the next section
+            if sec["name"] and not sec["skip"]:
+                sec["ok"].append(sec["name"])
+            sec.update(name=str(step.get("name") or f"part {i}"), skip=False)
+            log.append(f"== {sec['name']} ==")
+            continue
+        if sec["skip"]:
+            continue
         if step.get("action") == "watch":  # live clip; ends the run
             clip = _watch(float(step.get("seconds", 10)), float(step.get("every", 1.0)))
             return ["\n".join(log + [f"{i}. watched"]) + "\n" + clip[0], clip[1]]
@@ -803,12 +814,22 @@ def _run_steps(steps: list[dict]):
                 log.append(f"{i}. skipped (optional): {e}"[:200])
                 continue
             log.append(f"{i}. FAILED {step}: {e}"[:300])
+            if sec["name"]:  # keep what earlier sections found; carry on with the next section
+                sec["skip"] = True
+                sec["failed"].append(sec["name"])
+                log.append(f"(section '{sec['name']}' stopped here; continuing with the next section)")
+                continue
             log.append(f"Last confirmed step: {i - 1}. Status now: {_health()}")
             log.append("Check the screen below before retrying; a timed-out tap may or may not have landed.")
             try:
                 return _screen("\n".join(log), 0.3)
             except Exception as e2:
                 return "\n".join(log) + f"\n(no screenshot: {e2})"
+    if sec["name"]:
+        if not sec["skip"]:
+            sec["ok"].append(sec["name"])
+        log.append(f"Sections done: {', '.join(sec['ok']) or 'none'}. Failed: {', '.join(sec['failed']) or 'none'}"
+                   + (" (retry only those)" if sec["failed"] else ""))
     if text_only:  # caller only needs text (read/describe/status): skip the image, the model answers faster
         return "\n".join(log)
     return _screen("\n".join(log), 0.5)

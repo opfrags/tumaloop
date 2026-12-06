@@ -1,3 +1,4 @@
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 """Reproducibly package a verified upstream WDA release; no Apple account or signing keys."""
 import argparse
 import hashlib

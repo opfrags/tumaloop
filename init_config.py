@@ -1,3 +1,4 @@
+# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 """Create local secrets without showing them; never replace existing configuration."""
 import argparse
 import os

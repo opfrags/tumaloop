@@ -1,0 +1,52 @@
+Tumaloop Personal Use License
+
+Copyright (c) 2026 the Tumaloop authors (github.com/opfrags). All rights reserved.
+
+Tumaloop, including its source code, documentation, prompts, scripts, website
+content, name and logo (the "Software"), is proprietary. It is source-available,
+not open source. You may read it, but you may only use it as this license allows.
+
+1. What you may do
+   You may download, install and run the Software to control devices that you
+   own, for your own personal, non-commercial use. You may change your own copy
+   for that purpose. Setting it up for you with a coding agent is fine.
+
+2. What you may NOT do without written permission from the copyright holder
+   a. Copy, publish, share, mirror or redistribute the Software or any part of
+      it, changed or unchanged, except for forking on GitHub to keep a private
+      or personal copy as permitted by GitHub's Terms of Service.
+   b. Sell, rent, license or sublicense the Software, or include it in any
+      product, app, service or package that you offer to others, paid or free.
+   c. Run the Software as a hosted or managed service for anyone else, or use
+      it to control devices you do not own.
+   d. Make or distribute a competing product based on, derived from, or
+      substantially similar to the Software, its code, its tool design, its
+      prompts or its documentation.
+   e. Remove or change this license, the copyright notice, or the name
+      "Tumaloop", or present the Software (or a renamed copy) as your own.
+   f. Use the Software, its code, prompts or documentation to train or
+      fine-tune AI models, or to build datasets for that purpose.
+   g. Use it for any commercial purpose, including inside a business.
+
+3. Third-party parts
+   Parts that come from other projects keep their own licenses, which this
+   license does not change. The iPhone runner IPA is built from Appium
+   WebDriverAgent under the BSD license in third_party/WebDriverAgent-LICENSE.txt.
+   Other projects' names and trademarks belong to their owners.
+
+4. Contributions
+   If you send a contribution (pull request, patch or suggestion), you give the
+   copyright holder a perpetual, worldwide, royalty-free right to use, change,
+   and license it as part of the Software.
+
+5. Ending
+   Your rights end automatically if you break this license. You must then stop
+   using the Software and delete all copies.
+
+6. No warranty
+   The Software is provided "as is", without warranty of any kind. The authors
+   are not liable for any claim, damage or other liability arising from it,
+   including real calls, messages or actions it performs on your devices.
+
+For commercial licensing or any other permission, open an issue at
+https://github.com/opfrags/tumaloop/issues.

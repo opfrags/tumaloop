@@ -1,3 +1,4 @@
+// Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -154,6 +155,11 @@ public static class TumaloopNativeCalls
             return Json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
     }
 
+    public static bool WhatsAppRunning()
+    {
+        return Process.GetProcessesByName("WhatsApp.Root").Length > 0;
+    }
+
     public static string Provider(PhoneLine line)
     {
         if (line.Transport == PhoneLineTransport.Bluetooth && line.DisplayName == "iPhone") return "phone";
@@ -232,14 +238,17 @@ public static class TumaloopNativeCalls
                 throw new InvalidOperationException("Another call is present");
             if (Provider(line) == provider) selected = line;
         }
-        if (selected == null) throw new InvalidOperationException("Requested calling app is unavailable");
+        // WhatsApp only registers its Windows call line after its first call in a session,
+        // so after a reboot there is no line yet: dial through WhatsApp Desktop anyway.
+        if (selected == null && !(provider == "whatsapp" && WhatsAppRunning()))
+            throw new InvalidOperationException("Requested calling app is unavailable");
         PendingGoal = Text(command, "goal", DefaultGoal);
         PendingPerson = Text(command, "other_person", "Call recipient");
         PendingSince = DateTime.UtcNow;
-        if (provider == "whatsapp" && !selected.CanDial)
+        if (provider == "whatsapp" && (selected == null || !selected.CanDial))
         {
-            var before = Wait(selected.GetAllActivePhoneCallsAsync());
-            WhatsAppCallsBeforeDial = new HashSet<string>(before.AllActivePhoneCalls.Select(call => call.CallId));
+            WhatsAppCallsBeforeDial = selected == null ? new HashSet<string>() : new HashSet<string>(
+                Wait(selected.GetAllActivePhoneCallsAsync()).AllActivePhoneCalls.Select(call => call.CallId));
             DialWhatsAppDesktop(number);
             PendingOutgoing = WhatsAppPending;
             Trace("dial_request", provider, null, "WhatsApp Desktop call button pressed");
@@ -293,6 +302,7 @@ public static class TumaloopNativeCalls
                         callProviders[call.CallId] = provider;
                     }
                 }
+                if (WhatsAppRunning()) providers.Add("whatsapp");  // dialable via WhatsApp Desktop even before its line exists
                 if (PendingOutgoing == WhatsAppPending)
                 {
                     var adopted = calls.FirstOrDefault(call => callProviders[call.CallId] == "whatsapp" &&
