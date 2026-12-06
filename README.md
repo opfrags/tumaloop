@@ -61,8 +61,12 @@ The iPhone runner is based on [Appium WebDriverAgent](https://github.com/appium/
 
 ## License
 
-Copyright (c) 2026 the Tumaloop authors. All rights reserved.
+Tumaloop is licensed under the [Business Source License 1.1](LICENSE) (BUSL). It is **source-available, not open source**.
 
-Tumaloop is **source-available, not open source**. You may use it on devices you own for personal, non-commercial use. You may not redistribute it, sell it, host it for others, rebrand it, build a competing product from it, or use it to train AI models without written permission. See [LICENSE](LICENSE) for the full terms. For commercial licensing, open an issue.
+- **Free:** personal, non-commercial use on devices you own.
+- **Not allowed without a commercial license:** any other production use, including commercial use, use inside a business, or offering Tumaloop (or a modified version) to others as a product, app or hosted service.
+- **Change Date:** on 2030-12-06 each version released before then becomes available under the Apache License 2.0.
+
+Third-party components keep their own licenses (see `third_party/`). For a commercial license, open an issue.
 
 Built with [Cloudroom](https://cloudroom.dev)

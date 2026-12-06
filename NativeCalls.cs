@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
+// Copyright (c) 2026 the Tumaloop authors. Licensed under the Business Source License 1.1: see LICENSE.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;

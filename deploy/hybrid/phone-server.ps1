@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the Tumaloop authors. All rights reserved. Personal-use license: see LICENSE.
+# Copyright (c) 2026 the Tumaloop authors. Licensed under the Business Source License 1.1: see LICENSE.
 # Choose where the phone server runs. ChatGPT's link stays the same either way.
 #   .\phone-server.ps1 pc      fast (~30 ms to the phone); needs this PC on. Falls back to AWS automatically if the PC goes away.
 #   .\phone-server.ps1 aws     always on (~500 ms to the phone)
