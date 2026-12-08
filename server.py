@@ -1,5 +1,5 @@
 # MCP server that lets an AI agent see and control the connected iPhone through WebDriverAgent.
-# Copyright (c) 2026 the Tumaloop authors. Licensed under the Business Source License 1.1: see LICENSE.
+# Copyright (c) 2026 the Tumaloop authors. Licensed under the Apache License 2.0: see LICENSE.
 import base64, io, json, os, subprocess, sys, threading, time, xml.etree.ElementTree as ET
 from pathlib import Path
 

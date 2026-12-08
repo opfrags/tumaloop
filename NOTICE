@@ -1,0 +1,12 @@
+Tumaloop
+Copyright 2026 the Tumaloop authors
+
+This product includes software developed by the Tumaloop authors
+(https://github.com/opfrags/tumaloop).
+
+The iPhone runner is based on Appium WebDriverAgent, originally developed by
+Facebook, Inc. and licensed under the BSD 3-Clause License; see
+third_party/WebDriverAgent-LICENSE.txt.
+
+"Tumaloop" and the Tumaloop logo are trademarks of the Tumaloop authors and
+are not licensed under the Apache License 2.0.

@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: BUSL-1.1" src="https://img.shields.io/badge/license-BUSL--1.1-1a4be0"></a>
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-1a4be0"></a>
   <img alt="Platform: iPhone" src="https://img.shields.io/badge/platform-iPhone-111?logo=apple">
   <img alt="Model Context Protocol" src="https://img.shields.io/badge/MCP-server-5ab0ff">
   <img alt="Python 3.12" src="https://img.shields.io/badge/python-3.12-3776ab?logo=python&logoColor=white">
@@ -136,13 +136,11 @@ python scripts/build_ipa.py   # rebuild the unsigned IPA from a pinned, checksum
 
 ## License
 
-Tumaloop is licensed under the [Business Source License 1.1](LICENSE) (BUSL). It is **source-available, not open source**.
+Tumaloop is open source under the [Apache License 2.0](LICENSE). You can use, modify and redistribute it, including commercially, as long as you keep the license and copyright notices (see [NOTICE](NOTICE)).
 
-- **Free:** personal, non-commercial use on devices you own.
-- **Not allowed without a commercial license:** any other production use, including commercial use, use inside a business, or offering Tumaloop (or a modified version) to others as a product, app or hosted service.
-- **Change Date:** on 2030-12-06 each version released before then becomes available under the Apache License 2.0.
+The license covers the code, not the brand. The Tumaloop name and logo are not licensed for use by forks or derived products; please give yours a different name.
 
-Third-party components keep their own licenses (see `third_party/`). For a commercial license, [open an issue](https://github.com/opfrags/tumaloop/issues).
+Third-party components keep their own licenses (see `third_party/`).
 
 ## Attribution
 

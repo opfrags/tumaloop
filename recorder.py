@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the Tumaloop authors. Licensed under the Business Source License 1.1: see LICENSE.
+# Copyright (c) 2026 the Tumaloop authors. Licensed under the Apache License 2.0: see LICENSE.
 # Records the iPhone screen in the background so an agent can look back at what happened.
 # Saves a frame every PHONE_RECORD_INTERVAL seconds (only when the screen changed), keeps
 # PHONE_RECORD_HOURS of history, and never stores frames from apps listed in record_exclude.txt.

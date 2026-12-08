@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the Tumaloop authors. Licensed under the Business Source License 1.1: see LICENSE.
+# Copyright (c) 2026 the Tumaloop authors. Licensed under the Apache License 2.0: see LICENSE.
 $ErrorActionPreference = 'Stop'
 $references = @('System.dll', 'System.Core.dll', 'System.Web.Extensions.dll',
     "$env:WINDIR\System32\WinMetadata\Windows.ApplicationModel.winmd",
